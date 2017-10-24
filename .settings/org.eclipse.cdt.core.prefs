@@ -1,0 +1,12 @@
+eclipse.preferences.version=1
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/BATCH_BUILD/delimiter=;
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/BATCH_BUILD/operation=append
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/BATCH_BUILD/value=1
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/IDF_PATH/delimiter=;
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/IDF_PATH/operation=append
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/IDF_PATH/value=C\:/development/esp32/esp-idf
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/PATH/delimiter=;
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/PATH/operation=replace
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/PATH/value=C\:\\Python27\\;C\:\\Python27\\Scripts;C\:\\development\\msys32\\usr\\bin;C\:\\development\\msys32\\mingw32\\bin;C\:\\development\\msys32\\opt\\xtensa-esp32-elf\\bin
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/append=true
+environment/project/cdt.managedbuild.toolchain.gnu.cygwin.base.1032551611/appendContributed=true
