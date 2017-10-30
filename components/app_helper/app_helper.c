@@ -1,18 +1,16 @@
-#include "helper_functions.h"
-#include "mqtt.h"
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include "sdkconfig.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_spi_flash.h"
+#include "app_helper.h"
 
-mqtt_client *passed_mqtt_client_object;
 
 void delay_in_ms(int amount) {
 	ets_delay_us(amount*MS_IN_US);
-}
-
-void blankTask(void* arg) {
-	// Blank cycle
-	while(1) {
-		printf("Hello world!\n");
-		delay_in_ms(2000);
-	}
 }
 
 void deviceInfo() {

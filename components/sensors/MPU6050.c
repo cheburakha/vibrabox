@@ -1,5 +1,13 @@
-#include "helper_functions.h"
+// Common UNIX-libs
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <math.h>
+#include <driver/i2c.h>
+
 #include "MPU6050.h"
+
 
 // Set initial input parameters
 enum Ascale {
@@ -8,7 +16,6 @@ enum Ascale {
 	AFS_8G,
 	AFS_16G
 };
-
 enum Gscale {
 	GFS_250DPS = 0,
 	GFS_500DPS,
@@ -29,27 +36,10 @@ uint32_t Now = 0;        // used to calculate integration interval
 float ax, ay, az, gx, gy, gz, mx, my, mz;
 
 // Arrays for sending via network
-float send_ax[100], send_ay[100], send_az[100];
-double send_a_time[100];
 
-time_t rawtime_now = 0;
-char strftime_buf[64];
-struct tm timeinfo = { 0 };
-int retry = 0;
-const int retry_count = 10;
-
-int send_count = 40,
-	send_iter = 0;
-
-char measure_msg[2002];
 char buffer[10];
-char* sprinf_mask = "%f";
+const char* sprinf_mask = "%f";
 
-// JSON headers
-char start_json[] = "{\"data_x\": ["; // 12
-char end_json[] = "]}"; // 2
-// Divider substring after each measurement - ',' or ';'
-char divider_string[] = ","; // or ';'
 
 uint8_t message_length, decincrent = 0;
 
@@ -58,8 +48,7 @@ uint8_t before_p_l = 1,
 	p_l = 1,
 	after_p_l = 6,
 	divider_l = 1,
-	eol_l = 1,
-	json_h_l = 14;
+	eol_l = 1;
 
 // Length for a single measurement based on lengths
 // for main and floating part + point length
@@ -80,9 +69,8 @@ int16_t tempCount;     // Stores the raw internal chip temperature counts
 float temperature;     // temperature in degrees Centigrade
 
 float SelfTest[6];
-bool SerialDebug = true;
+const bool SerialDebug = true;
 
-mqtt_client *passed_mqtt_client_object;
 
 // i2c master initialization
 void i2c_master_init() {
@@ -93,7 +81,7 @@ void i2c_master_init() {
 	conf.scl_io_num = PIN_CLK;
 	conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
 	conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
-	conf.master.clk_speed = 1000;
+	conf.master.clk_speed = 2000;
 	i2c_param_config(I2C_NUM_0, &conf);
 	i2c_driver_install(I2C_NUM_0, I2C_MODE_MASTER, 0, 0, 0);
 }
@@ -144,7 +132,7 @@ void readBytes(uint8_t address, uint8_t subAddress, uint8_t count, uint8_t* dest
 	i2c_master_write_byte(cmd, (address << 1) | I2C_MASTER_WRITE, ACK_CHECK_EN);
 	i2c_master_write_byte(cmd, subAddress, ACK_CHECK_EN);
 	i2c_master_stop(cmd);
-	i2c_master_cmd_begin(I2C_NUM_0, cmd, 5);
+	i2c_master_cmd_begin(I2C_NUM_0, cmd, 2);	// ms delay
 	i2c_cmd_link_delete(cmd);
 
 	cmd = i2c_cmd_link_create();
@@ -157,8 +145,9 @@ void readBytes(uint8_t address, uint8_t subAddress, uint8_t count, uint8_t* dest
 		i2c_master_read_byte(cmd, destination_pointer+ii, nack);
 	}
 	i2c_master_stop(cmd);
-	i2c_master_cmd_begin(I2C_NUM_0, cmd, 5);
+	i2c_master_cmd_begin(I2C_NUM_0, cmd, 2);	// ms delay
 	i2c_cmd_link_delete(cmd);
+	// vTaskDelay(5/portTICK_PERIOD_MS);
 }
 
 // ==========================================================================
@@ -210,12 +199,10 @@ void MPU6050_selftest(float * destination) {
 			selfTest[6];
 	float factoryTrim[6];
 
-	mqtt_publish(passed_mqtt_client_object, MQTT_ROOM, "sensor test", 11, 0, 0);
-
 	// Configure the accelerometer for self-test
 	writeByte(MPU6050_I2C_ADDRESS, ACCEL_CONFIG, 0xF0); // Enable self test on all three axes and set accelerometer range to +/- 8 g
 	writeByte(MPU6050_I2C_ADDRESS, GYRO_CONFIG,  0xE0); // Enable self test on all three axes and set gyro range to +/- 250 degrees/s
-	delay_in_ms(250);  // Delay a while to let the device execute the self-test
+	vTaskDelay(250 / portTICK_PERIOD_MS);  // Delay a while to let the device execute the self-test
 	rawData[0] = readByte(MPU6050_I2C_ADDRESS, SELF_TEST_X); // X-axis self-test results
 	rawData[1] = readByte(MPU6050_I2C_ADDRESS, SELF_TEST_Y); // Y-axis self-test results
 	rawData[2] = readByte(MPU6050_I2C_ADDRESS, SELF_TEST_Z); // Z-axis self-test results
@@ -261,7 +248,7 @@ void MPU6050_selftest(float * destination) {
 	}
 	if( SelfTest[0] < 1.0f && SelfTest[1] < 1.0f && SelfTest[2] < 1.0f &&
 		SelfTest[3] < 1.0f && SelfTest[4] < 1.0f && SelfTest[5] < 1.0f ) {
-		delay_in_ms(1000);
+		vTaskDelay(1000 / portTICK_PERIOD_MS);
 	}
 }
 
@@ -273,17 +260,15 @@ void MPU9150_calibrate(float * dest1, float * dest2) {
 	int32_t gyro_bias[3]  = {0, 0, 0},
 			accel_bias[3] = {0, 0, 0};
 
-	mqtt_publish(passed_mqtt_client_object, MQTT_ROOM, "sensor calibrating", 18, 0, 0);
-
 	// reset device, reset all registers, clear gyro and accelerometer bias registers
 	writeByte(MPU6050_I2C_ADDRESS, MPU6050_PWR_MGMT_1, 0x80); // Write a one to bit 7 reset bit; toggle reset device
-	delay_in_ms(100);
+	vTaskDelay(100 / portTICK_PERIOD_MS);
 
 	// get stable time source
 	// Set clock source to be PLL with x-axis gyroscope reference, bits 2:0 = 001
 	writeByte(MPU6050_I2C_ADDRESS, MPU6050_PWR_MGMT_1, 0x01);
 	writeByte(MPU6050_I2C_ADDRESS, MPU6050_PWR_MGMT_2, 0x00);
-	delay_in_ms(200);
+	vTaskDelay(200 / portTICK_PERIOD_MS);
 
 	// Configure device for bias calculation
 	writeByte(MPU6050_I2C_ADDRESS, INT_ENABLE, 0x00);   // Disable all interrupts
@@ -292,7 +277,7 @@ void MPU9150_calibrate(float * dest1, float * dest2) {
 	writeByte(MPU6050_I2C_ADDRESS, I2C_MST_CTRL, 0x00); // Disable I2C master
 	writeByte(MPU6050_I2C_ADDRESS, USER_CTRL, 0x00);    // Disable FIFO and I2C master modes
 	writeByte(MPU6050_I2C_ADDRESS, USER_CTRL, 0x0C);    // Reset FIFO and DMP
-	delay_in_ms(150);
+	vTaskDelay(150 / portTICK_PERIOD_MS);
 
 	// Configure MPU6050 gyro and accelerometer for bias calculation
 	writeByte(MPU6050_I2C_ADDRESS, CONFIG, 0x01);      // Set low-pass filter to 188 Hz
@@ -306,7 +291,7 @@ void MPU9150_calibrate(float * dest1, float * dest2) {
 	// Configure FIFO to capture accelerometer and gyro data for bias calculation
 	writeByte(MPU6050_I2C_ADDRESS, USER_CTRL, 0x40);   // Enable FIFO
 	writeByte(MPU6050_I2C_ADDRESS, FIFO_EN, 0x78);     // Enable gyro and accelerometer sensors for FIFO  (max size 1024 bytes in MPU-6050)
-	delay_in_ms(80); // accumulate 80 samples in 80 milliseconds = 960 bytes
+	vTaskDelay(80 / portTICK_PERIOD_MS); // accumulate 80 samples in 80 milliseconds = 960 bytes
 
 	// At end of sample accumulation, turn off FIFO sensor read
 	writeByte(MPU6050_I2C_ADDRESS, FIFO_EN, 0x00);        // Disable gyro and accelerometer sensors for FIFO
@@ -469,142 +454,21 @@ void determineStartPosition() {
 	}
 }
 
-void notifyAboutKnock() {
-	// char *failure_letter = "stuk!";
-	// mqtt_publish(passed_mqtt_client_object, MQTT_ROOM, failure_letter, 5, 0, 0);
+void startingAccelData(float * destination) {
+	destination[0] = ax_0;
+	destination[1] = ay_0;
+	destination[2] = az_0;
 }
 
-void sendMQTTOnce() {
-	printf("forming a message to send..\n");
-	measure_msg[0] = 0; 	// clearing output string
-
-	// form a JSON by wrapping data in a object format
-	strcat(measure_msg, "{");
-
-	strcat(measure_msg, "\"data_x\": ");
-	strcat(measure_msg, "[");
-	for(send_iter = 0; send_iter < send_count; send_iter++) {
-		// 9 for main part + float part + point + eol
-		snprintf(buffer, 9, sprinf_mask, send_ax[send_iter]);
-		strcat(measure_msg, buffer);
-		if(send_iter != send_count-1) strcat(measure_msg, divider_string);
-	}
-	strcat(measure_msg, "], ");
-
-	// strcat(measure_msg, "\"data_y\": ");
-	// strcat(measure_msg, "[");
-	// for(send_iter = 0; send_iter < send_count; send_iter++) {
-	// 	// 9 for main part + float part + point + eol
-	// 	snprintf(buffer, 9, sprinf_mask, send_ay[send_iter]);
-	// 	strcat(measure_msg, buffer);
-	// 	if(send_iter != send_count-1) strcat(measure_msg, divider_string);
-	// }
-	// strcat(measure_msg, "], ");
-	//
-	// strcat(measure_msg, "\"data_z\": ");
-	// strcat(measure_msg, "[");
-	// for(send_iter = 0; send_iter < send_count; send_iter++) {
-	// 	// 9 for main part + float part + point + eol
-	// 	snprintf(buffer, 9, sprinf_mask, send_az[send_iter]);
-	// 	strcat(measure_msg, buffer);
-	// 	if(send_iter != send_count-1) strcat(measure_msg, divider_string);
-	// }
-	// strcat(measure_msg, "], ");
-
-	strcat(measure_msg, "\"data_t\": ");
-	strcat(measure_msg, "[");
-	for(send_iter = 0; send_iter < send_count; send_iter++) {
-		// 9 for main part + float part + point + eol
-		snprintf(buffer, 12, "%lf", send_a_time[send_iter]);
-		strcat(measure_msg, buffer);
-		if(send_iter != send_count-1) strcat(measure_msg, divider_string);
-	}
-	strcat(measure_msg, "]");
-
-	strcat(measure_msg, "}");
-
-	printf("Message is: %s\n", measure_msg);
-	printf("Length is: %d\n", strlen(measure_msg));
-
-	// measure_msg[0] = 0;
-	// for(send_iter = 0; send_iter < 400; send_iter++) {
-	// 	strcat(measure_msg, "ololo");
-	// }
-
-	printf("Sending..\n");
-	// mqtt_publish(passed_mqtt_client_object, MQTT_ROOM, measure_msg, (int) strlen(measure_msg), 0, 0);
-
-	printf("sleeping for a ten seconds..\n");
-	vTaskDelay(10*1000 / portTICK_PERIOD_MS);
-	// delay_in_ms(60*1000); 	// sleep for a minute
-}
-
-void sendMQTTdata() {
-	// Detect time array length
-	// int send_count = sizeof send_ax / sizeof *send_ax;
-	// printf("Size of time array is: %d\n", send_count);
-
-	// Total length of sending string
-	// uint8_t total_l = (measure_l + divider_l) * send_count + json_h_l + eol_l;
-	// printf("Total length is: %d\n", total_l);
-
-	// In clang you can't calculate string's length at runtime definition
-	// and that's why you need to allocate space DIRECTLY
-	// char *measure_msg = malloc(total_l * sizeof(char));
-	// fill memory cells with blank 0 value - purpose there is that
-	// string must be clear with total length 0/1 (with EOL)
-	//	memset(measure_msg, 0, total_l * sizeof(char));
-	// strcpy(measure_msg, "");
-	measure_msg[0] = 0;
-	// measure_msg[total_l] = '\0';// EOL symbol literal char
-	//
-	// printf("Total length of message is %d\n", total_l);
-	// printf("Length of dedicated string is: %d, and bytesize is: %d\n", strlen(measure_msg), sizeof(measure_msg));
-	// strlen returns a string length without a terminating null (EOL)
-
-	strcat(measure_msg, start_json);
-
-	// Populate the message string with all of time array measurements
-	// plus divider substring chars after each measurement without last one
-	for(send_iter = 0; send_iter < send_count; send_iter++) {
-		// 10 symbols - 8 for 'x.yyyyyy' and divider and LAST symbol which is EOL
-		// main part + float part + point + eol
-		// strcat(buffer, divider_string);
-		// // printf("%d). buffer is: '%s' length is: %d, bytesize is: %d\n", send_iter+1, buffer, strlen(buffer), sizeof(buffer));
-		// strcat(measure_msg, buffer);
-
-		// main part + float part + point + eol
-		snprintf(buffer, 9, sprinf_mask, send_ax[send_iter]);
-		strcat(measure_msg, buffer);
-		if(send_iter != send_count-1) strcat(measure_msg, divider_string);
-	}
-	strcat(measure_msg, end_json);
-
-	printf("Sending via MQTT..\n");
-	message_length = (8 + 1) * send_count + json_h_l - 1;
-
-	// mqtt_publish(passed_mqtt_client_object, MQTT_ROOM, measure_msg, message_length, 0, 0);
-
-	// Free the string allocation
-	// if (measure_msg != 0) {
-	// 	printf("Clearing..\n");
-	// 	free(measure_msg);
-	// 	measure_msg = 0;
-	// }
-}
 
 void MPU9150_init() {
-	// char *letter = "sensor initialization";
-	// sizeof(&letter)
-	// mqtt_publish(passed_mqtt_client_object, MQTT_ROOM, letter, 21, 0, 0);
-
 	// wake up device
 	writeByte(MPU6050_I2C_ADDRESS, MPU6050_PWR_MGMT_1, 0x00);   // Clear sleep mode bit (6), enable all sensors
-	delay_in_ms(100);   // Delay 100 ms for PLL to get established on x-axis gyro; should check for PLL ready interrupt
+	vTaskDelay(100 / portTICK_PERIOD_MS);   // Delay 100 ms for PLL to get established on x-axis gyro; should check for PLL ready interrupt
 
 	// get stable time source
 	writeByte(MPU6050_I2C_ADDRESS, MPU6050_PWR_MGMT_1, 0x01);   // Set clock source to be PLL with x-axis gyroscope reference, bits 2:0 = 001
-	delay_in_ms(200);
+	vTaskDelay(200 / portTICK_PERIOD_MS);
 
 	// Configure Gyro and Accelerometer
 	// Disable FSYNC and set accelerometer and gyro bandwidth to 44 and 42 Hz, respectively;
@@ -658,30 +522,6 @@ void MPU9150_init() {
 	writeByte(MPU6050_I2C_ADDRESS, INT_ENABLE, 0x01);  // Enable data ready (bit 0) interrupt
 }
 
-void initTime() {
-    printf("Initializing SNTP..\n");
-    sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    sntp_setservername(0, SNTP_HOST);
-    sntp_init();
-
-    // wait for time to be set
-    while(timeinfo.tm_year < (2016 - 1900) && ++retry < retry_count) {
-        printf("Waiting for system time to be set... (%d/%d)\n", retry, retry_count);
-        vTaskDelay(2000 / portTICK_PERIOD_MS);
-        time(&rawtime_now);
-        localtime_r(&rawtime_now, &timeinfo);
-    }
-
-    // Set timezone to Yekaterinburg
-    setenv("TZ", "Asia/Yekaterinburg", 1);
-    tzset();
-
-	// time(&rawtime_now);
-	// localtime_r(&rawtime_now, &timeinfo);
-	// strftime(strftime_buf, sizeof(strftime_buf), "%c", &timeinfo);
-	// printf("The current date/time in Yekaterinburg is: %s\n", strftime_buf);
-}
-
 void mpu_6050_init() {
 	printf("mpu6050 sensor initialization..\n");
 
@@ -699,68 +539,61 @@ void mpu_6050_init() {
 	printf("finding the start point of accelerometer..\n");
 	determineStartPosition();
 
-	printf("measuring started!\n");
-	mqtt_publish(passed_mqtt_client_object, MQTT_ROOM, "sensor started", 14, 0, 0);
+	// while(true) {
+	// 	readAccelData(accelCount);  // Read the x/y/z adc values
+	// 	getAres();
 
-	while(true) {
-		readAccelData(accelCount);  // Read the x/y/z adc values
-		getAres();
+	// 	// Now we'll calculate the accleration value into actual g's
+	// 	ax = (float)accelCount[0]*aRes;  // get actual g value, this depends on scale being set
+	// 	ay = (float)accelCount[1]*aRes;
+	// 	az = (float)accelCount[2]*aRes;
 
-		// Now we'll calculate the accleration value into actual g's
-		ax = (float)accelCount[0]*aRes;  // get actual g value, this depends on scale being set
-		ay = (float)accelCount[1]*aRes;
-		az = (float)accelCount[2]*aRes;
+	// 	// if(decincrent < send_count) {
+	// 	// 	// send_ax[decincrent] = ax;
+	// 	// 	// send_ay[decincrent] = ay;
+	// 	// 	// send_az[decincrent] = az;
 
-		if(decincrent < send_count) {
-			send_ax[decincrent] = ax;
-			send_ay[decincrent] = ay;
-			send_az[decincrent] = az;
+	// 	// 	// time(&rawtime_now);
+	// 	// 	// send_a_time[decincrent] = (double) rawtime_now;
 
-			time(&rawtime_now);
-			send_a_time[decincrent] = (double) rawtime_now;
+	// 	// 	decincrent++;
+	// 	// } else {
+	// 	// 	decincrent = 0;
+	// 	// 	sendMQTTOnce();
+	// 	// 	// sendMQTTdata();
+	// 	// }
 
-			decincrent++;
-		} else {
-			decincrent = 0;
-			sendMQTTOnce();
+	// 	// if(
+	// 	// 	(ax_0 - ax)*1000 >= 70 ||
+	// 	// 	(ay_0 - ay)*1000 >= 70 ||
+	// 	// 	(az_0 - az)*1000 >= 70 ||
+	// 	//
+	// 	// 	(ax_0 - ax)*1000 <= -70 ||
+	// 	// 	(ay_0 - ay)*1000 <= -70 ||
+	// 	// 	(az_0 - az)*1000 <= -70
+	// 	// ) notifyAboutKnock();
+	// 	// Print acceleration values in milligs
+	// 	// printf("X: %g gs, ", ax); printf("Y: %g gs, ", ay); printf("Z: %g gs\n", az);
 
-			// sendMQTTdata();
-			// notifyAboutKnock();
-		}
-
-		// if(
-		// 	(ax_0 - ax)*1000 >= 70 ||
-		// 	(ay_0 - ay)*1000 >= 70 ||
-		// 	(az_0 - az)*1000 >= 70 ||
-		//
-		// 	(ax_0 - ax)*1000 <= -70 ||
-		// 	(ay_0 - ay)*1000 <= -70 ||
-		// 	(az_0 - az)*1000 <= -70
-		// ) notifyAboutKnock();
-
-		// Print acceleration values in milligs
-		// printf("X: %g gs, ", ax); printf("Y: %g gs, ", ay); printf("Z: %g gs\n", az);
-		//
-		// tempCount = readTempData();  // Read the x/y/z adc values
-		// temperature = ((float) tempCount) / 340. + 36.53; // Temperature in degrees Centigrade
-
-		// Print temperature in degrees Centigrade
-		// printf("Temperature is: %g degrees C\n", temperature);  // Print T values to tenths of s degree C
-
-		// delay_in_ms(10);
-	}
+	// 	// tempCount = readTempData();  // Read the x/y/z adc values
+	// 	// temperature = ((float) tempCount) / 340. + 36.53; // Temperature in degrees Centigrade
+	// 	// Print temperature in degrees Centigrade
+	// 	// printf("Temperature is: %g degrees C\n", temperature);  // Print T values to tenths of s degree C
+	// }
 }
 
-void sensorStart(mqtt_client* client) {
-	passed_mqtt_client_object = client;
-
-	initTime();
-	delay_in_ms(500);
-
+void sensorStart() {
 	i2c_master_init();
-	delay_in_ms(500);
-
 	mpu_6050_init();
 }
 
-void sensorStop() {}
+void sensorReset() {
+	// i2c_driver_delete(I2C_NUM_0);
+	// i2c_master_init();
+
+	MPU9150_init();
+}
+
+void sensorStop() {
+	i2c_driver_delete(I2C_NUM_0);
+}

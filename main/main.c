@@ -1,10 +1,3 @@
-// Commons are here
-// #include "helper_functions.h"
-
-// #include "FFT.h"
-// #include "MPU9150.h"
-// #include "MPU9250.h"
-
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -24,76 +17,166 @@
 #include "lwip/dns.h"
 #include "lwip/netdb.h"
 
+#include <time.h>
+#include <sys/time.h>
+#include "apps/sntp/sntp.h"
+#include "app_helper.h"
 #include "mqtt.h"
 #include "MPU6050.h"
+#include "FFT.h"
 
-#define CONFIG_WIFI_SSID "jet"
-#define CONFIG_WIFI_PASSWORD "87654jet"
 
-#define SNTP_HOST "pool.ntp.org"
+// Variables for system time handling
+time_t rawtime_now = 0;
+char strftime_buf[64];
+struct tm timeinfo = { 0 };
+int retry = 0;
+const int retry_count = 10;
 
-// #define MQTT_HOST "10.66.80.159"
-#define MQTT_HOST "10.66.81.210"
-#define MQTT_PORT 1883  // unencrypted, 8883 for encrypted
-#define MQTT_ROOM "/sensoroom"
+float FFT_buffer[5000];
 
-// length is 200
-#define MQTT_BLANK_MSG "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
+// Variables for Wi-Fi stack handling
 static EventGroupHandle_t wifi_event_group;
 const static int CONNECTED_BIT = BIT0;
 
-mqtt_client *esp_mqtt_client;
-bool mqtt_connected = false;
-int iterator;
+BaseType_t xReturned;
+static TaskHandle_t xTickerTask = NULL;
+static TaskHandle_t xCycleTask = NULL;
 
-void connected_cb(void *self, void *params) {
-	mqtt_connected = true;
+char send_msg[4000];
+char buffer[12];
+const char divider_string[] = ","; // or ';'
+unsigned char iterator = 0,
+	amount = 100;
 
-	esp_mqtt_client = (mqtt_client *)self;
-	mqtt_subscribe(esp_mqtt_client, MQTT_ROOM, 0);
-	mqtt_publish(esp_mqtt_client, MQTT_ROOM, "howdy!", 6, 0, 0);
+int16_t acceleration_raw[3];
 
-	for(iterator = 0; iterator < 1000; iterator++) {
-		printf("\niteration %d\n", iterator);
-		printf("RAM free: %d\n", esp_get_free_heap_size());
+static float ax_buffer[100],
+			 ay_buffer[100],
+			 az_buffer[100];
 
-		if(mqtt_connected) {
-			printf("Sending via MQTT...\n");
-			mqtt_publish(esp_mqtt_client, MQTT_ROOM, MQTT_BLANK_MSG, 200, 0, 0);
-		} else {
-			printf("MQTT is not connected! Escaping..\n");
-			break;
+
+int inner_amount = 0;
+
+void append_and_shift_FFT() {
+	int inner_iter;
+	// Shift array to right at 100
+	if(inner_amount >= 100) {
+		for(inner_iter = 0; inner_iter < inner_amount; inner_iter++) {
+			if(inner_iter <= 4900) FFT_buffer[inner_iter + 100] = FFT_buffer[inner_iter];
 		}
+	}
+	// Append new values
+	for(inner_iter = 0; inner_iter < 100; inner_iter++) {
+		FFT_buffer[inner_iter] = ax_buffer[inner_iter];
+	}
+	if(inner_amount <= 4900) inner_amount += 100;
+}
 
-		printf("sleeping for a three seconds..\n");
-		vTaskDelay(3*1000 / portTICK_PERIOD_MS);
+// 'static' for inner linkage during compilation
+static void send_cycle(void *pvParameters) {
+	printf("Cycle task started!\n");
+	// Receive MQTT sending object
+	mqtt_client *client = (mqtt_client *)pvParameters;
+	while(true) {
+		printf("\n");
+		printf("Free memory is: %d\n", esp_get_free_heap_size());
+
+		// Append time and gain accelerations
+		printf("Creating message..\n");
+		send_msg[0] = 0;// clear string
+		strcat(send_msg, "{\"data_t\":[");
+		for(iterator = 0; iterator < 100; iterator++) {
+			// Print acceleration values in milligs
+			readAccelData(acceleration_raw);
+			time(&rawtime_now);
+			
+			ax_buffer[iterator] = (float) (acceleration_raw[0] * (2.0/32768.0));
+			ay_buffer[iterator] = (float) (acceleration_raw[1] * (2.0/32768.0));
+			az_buffer[iterator] = (float) (acceleration_raw[2] * (2.0/32768.0));
+
+			snprintf(buffer, 12, "%ld", rawtime_now);
+			strcat(send_msg, buffer);
+			if(iterator != amount-1) strcat(send_msg, divider_string);
+		}
+		strcat(send_msg, "],");
+
+		// Append acceleration_x
+		strcat(send_msg, "\"data_x\":[");
+		for(iterator = 0; iterator < 100; iterator++) {
+			// printf("iter: %d ", iterator);
+			snprintf(buffer, 9, "%f", ax_buffer[iterator]);
+			strcat(send_msg, buffer);
+			if(iterator != amount-1) strcat(send_msg, divider_string);
+		}
+		strcat(send_msg, "],");
+
+		// Append acceleration_y
+		strcat(send_msg, "\"data_y\":[");
+		for(iterator = 0; iterator < 100; iterator++) {
+			// printf("iter: %d ", iterator);
+			snprintf(buffer, 9, "%f", ay_buffer[iterator]);
+			strcat(send_msg, buffer);
+			if(iterator != amount-1) strcat(send_msg, divider_string);
+		}
+		strcat(send_msg, "],");
+
+		// Append acceleration_y
+		strcat(send_msg, "\"data_z\":[");
+		for(iterator = 0; iterator < 100; iterator++) {
+			// printf("iter: %d ", iterator);
+			snprintf(buffer, 9, "%f", az_buffer[iterator]);
+			strcat(send_msg, buffer);
+			if(iterator != amount-1) strcat(send_msg, divider_string);
+		}
+		strcat(send_msg, "]}");
+
+		// Calculate FFT
+		append_and_shift_FFT();
+
+		mqtt_publish(client, MQTT_ROOM, send_msg, strlen(send_msg), 0, 0);
+
+		// printf("Waiting a half second..\n");
+		// vTaskDelay(500 / portTICK_PERIOD_MS);
 	}
 }
 
-void disconnected_cb(void *self, void *params) {
-	mqtt_connected = false;
-	printf("Disconnected from broker!\n");
-	printf("Waiting..\n");
-	vTaskDelay(5*1000 / portTICK_PERIOD_MS);
+
+void connected_cb(void *self, void *params) {
+    // mqtt_subscribe(client, MQTT_ROOM, 0);
+    // mqtt_publish(client, MQTT_ROOM, "howdy!", 6, 0, 0);
+    printf("Connected to MQTT broker!\n");
+	if(xCycleTask == NULL) {
+    	printf("Creating main cycle task..\n");
+		xReturned = xTaskCreatePinnedToCore(&send_cycle, "send_cycle_0", 1024 * 2, self, 4, &xCycleTask, 1);
+	} else {
+		printf("Resuming a cycle task..\n");
+		vTaskResume(xCycleTask);
+	}
+}
+
+void disconnect_cb(void *self, void *params) {
+	printf("Disconnecting..\n");
+	if(xCycleTask != NULL) {
+		printf("Pausing a cycle task..\n");
+		vTaskSuspend(xCycleTask);
+		vTaskDelay(1000 / portTICK_RATE_MS);
+	}
+}
 
 
+void subscribe_cb(void *self, void *params) {
+	// printf("[APP] Subscribe ok, test publish msg\n");
+	// mqtt_client *client = (mqtt_client *)self;
+	// mqtt_publish(client, MQTT_ROOM, "abcde", 5, 0, 0);
 }
 
 void reconnect_cb(void *self, void *params) {}
-
-void subscribe_cb(void *self, void *params) {
-	printf("[APP] Subscribe ok, test publish msg\n");
-	esp_mqtt_client = (mqtt_client *)self;
-	mqtt_publish(esp_mqtt_client, MQTT_ROOM, "abcde", 5, 0, 0);
-}
-
 void publish_cb(void *self, void *params) {}
 
 void data_cb(void *self, void *params) {
-	esp_mqtt_client = (mqtt_client *)self;
-	mqtt_event_data_t *event_data = (mqtt_event_data_t *)params;
-
+	// mqtt_client *client = (mqtt_client *)self;
+	// mqtt_event_data_t *event_data = (mqtt_event_data_t *)params;
 	// if(event_data->data_offset == 0) {
 	//     char *topic = malloc(event_data->topic_length + 1);
 	//     memcpy(topic, event_data->topic, event_data->topic_length);
@@ -101,37 +184,33 @@ void data_cb(void *self, void *params) {
 	//     printf("[APP] Publish topic: %s\n", topic);
 	//     free(topic);
 	// }
-
 	// char *data = malloc(event_data->data_length + 1);
 	// memcpy(data, event_data->data, event_data->data_length);
 	// data[event_data->data_length] = 0;
-	printf(
-		"[APP] Publish data[%d/%d bytes]\n",
-		event_data->data_length + event_data->data_offset,
-		event_data->data_total_length
-	);
+	// printf(
+	// 	"[APP] Publish data[%d/%d bytes]\n",
+	// 	event_data->data_length + event_data->data_offset,
+	// 	event_data->data_total_length
+	// );
 	// data);
 	// free(data);
 }
 
-mqtt_settings settings = {
+mqtt_settings mqtt_client_settings = {
 	.host = MQTT_HOST,
-#if defined(CONFIG_MQTT_SECURITY_ON)
-	.port = 8883, // encrypted
-#else
-	.port = 1883, // unencrypted
-#endif
+	.port = MQTT_PORT, // unencrypted
 	.client_id = "mqtt_client_id",
 	.username = "esp32login",
 	.password = "esp32pass",
 	.clean_session = 0,
 	.keepalive = 60,
+	.auto_reconnect = true,
 	.lwt_topic = "/lwt",
 	.lwt_msg = "offline",
 	.lwt_qos = 0,
 	.lwt_retain = 0,
 	.connected_cb = connected_cb,
-	.disconnected_cb = disconnected_cb,
+	.disconnect_cb = disconnect_cb,
 	// .reconnect_cb = reconnect_cb,
 	.subscribe_cb = subscribe_cb,
 	.publish_cb = publish_cb,
@@ -139,6 +218,26 @@ mqtt_settings settings = {
 };
 
 
+static void init_time_system() {
+    printf("Initializing SNTP..\n");
+    sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    sntp_setservername(0, SNTP_HOST);
+    sntp_init();
+    // wait for time to be set
+    while(timeinfo.tm_year < (2016 - 1900) && ++retry < retry_count) {
+        printf("Waiting for system time to be set... (%d/%d)\n", retry, retry_count);
+        vTaskDelay(2000 / portTICK_PERIOD_MS);
+        time(&rawtime_now);
+        localtime_r(&rawtime_now, &timeinfo);
+    }
+    // Set timezone to Yekaterinburg
+    setenv("TZ", "Asia/Yekaterinburg", 1);
+    tzset();
+	// time(&rawtime_now);
+	// localtime_r(&rawtime_now, &timeinfo);
+	// strftime(strftime_buf, sizeof(strftime_buf), "%c", &timeinfo);
+	// printf("The current date/time in Yekaterinburg is: %s\n", strftime_buf);
+}
 
 static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 	switch(event->event_id) {
@@ -148,29 +247,17 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 		case SYSTEM_EVENT_STA_GOT_IP:
 			xEventGroupSetBits(wifi_event_group, CONNECTED_BIT);
 
-			// Init buffer strings
-			char id_buffer_str[12];
-			char id_string[5];
-			// Empty buffer strings
-			id_buffer_str[0] = 0;
-			id_string[0] = 0;
-			// Create new unique id
-			strcat(id_buffer_str, "esp32-");
-			snprintf(id_string, 6, "%d", (int)esp_random() );
-			strcat(id_buffer_str, id_string);
-			// Assign client id to generated one
-			// settings.client_id = id_buffer_str;
-			printf("New client id is: %s\n", id_buffer_str);
+			init_time_system();
+			sensorStart();
 
 			// Start MQTT server
-			mqtt_start(&settings);
-
+			mqtt_start(&mqtt_client_settings);
 			break;
 		case SYSTEM_EVENT_STA_DISCONNECTED:
 			/* This is a workaround as ESP32 WiFi libs don't currently
 			   auto-reassociate. */
 			esp_wifi_connect();
-			mqtt_stop();
+			// mqtt_stop();
 			xEventGroupClearBits(wifi_event_group, CONNECTED_BIT);
 			break;
 		default:
@@ -203,5 +290,6 @@ void app_main() {
 
 	nvs_flash_init();
 	tcpip_adapter_init();
+
 	wifi_conn_init();
 }

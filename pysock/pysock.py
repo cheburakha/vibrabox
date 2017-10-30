@@ -15,16 +15,16 @@ import matplotlib.colors as colors
 
 
 mqtt_id = 'server_receiver' # id must be unique, if not present - then generated on server
-mqtt_host = '10.66.80.178'
+mqtt_host = 'localhost'
 mqtt_port = 1883
 mqtt_keepalive = 60
 mqtt_room = "/sensoroom"
 
 # x_array = np.linspace(-np.pi, np.pi, 256, endpoint=True)
-x_array = np.arange(32)
+x_array = np.arange(100)
 # y_array = np.cos(x_array)
 # y_array = np.empty(32) * 0
-y_array = np.arange(0,32)
+y_array = np.arange(-5, 5, 0.1)
 x_axis = x_array
 y_axis = y_array
 line1 = None
@@ -57,19 +57,16 @@ def on_message(client, userdata, msg):
     # print msg.topic+" "+str(msg.payload)
     print 'Message!'
     print str(msg.payload)
-    # try:
-    #     values = json.loads(msg.payload)
-    # except ValueError as e:
-    #     print 'Not a json'
-    # try:
-    #     nex_y = np.array(values)
-    # except ValueError as e:
-    #     print(e, values)
-    # y_array = np.concatenate((y_array, nex_y), axis=0)[nex_y.shape[0]:]
-    # print(line1, y_array)
-    # line1.set_ydata(y_array)
-    # plt.draw()
-    # plt.pause(0.1)
+    try:
+        values = json.loads(msg.payload)
+        nex_y = np.array(values['data_x'])
+        y_array = np.concatenate((y_array, nex_y), axis=0)[nex_y.shape[0]:]
+        # print(line1, y_array)
+        line1.set_ydata(y_array)
+        plt.draw()
+        plt.pause(0.1)
+    except ValueError as e:
+        print 'Not a json'
 
 
 def on_disconnect(client, userdata, rc):
@@ -89,7 +86,7 @@ def main():
     mqtt_client.connect(host = mqtt_host, port = mqtt_port, keepalive = mqtt_keepalive)
     mqtt_client.subscribe(mqtt_room, 0)
 
-    # init_plot()
+    init_plot()
 
     mqtt_client.loop_forever()
 

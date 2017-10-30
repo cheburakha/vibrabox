@@ -1,5 +1,3 @@
-#include "mqtt.h"
-
 #ifndef MPU6050_H_
 	#define MPU6050_H_
 
@@ -102,10 +100,9 @@
 	#define ACK_CHECK_EN   0x1     /*!< I2C master will check ack from slave*/
 	#define ACK_CHECK_DIS  0x0     /*!< I2C master will not check ack from slave */
 
-	// function prototypes
-	// void mpu_6050_init(mqtt_client* client);
-
-	void sensorStart(mqtt_client* client);
+	void sensorStart();
+	void sensorReset();
 	void sensorStop();
 
+	void readAccelData(int16_t * destination);
 #endif
