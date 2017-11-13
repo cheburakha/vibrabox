@@ -5,5 +5,5 @@ Project based on esp-idf SDK that should handle vibration sensor measurements an
 ### What is this repository for? ###
 
 * ESP-IDF SDK; C language
-* Version 0.1
+* Version 0.2
 
