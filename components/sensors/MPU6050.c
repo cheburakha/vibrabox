@@ -8,6 +8,22 @@
 
 #include "MPU6050.h"
 
+#include "esp_system.h"
+#include "driver/spi_master.h"
+#include "soc/gpio_struct.h"
+#include "driver/gpio.h"
+
+#define MPUREG_WHOAMI 0x75
+
+#define PIN_NUM_MISO 25
+#define PIN_NUM_MOSI 23
+#define PIN_NUM_CLK  19
+#define PIN_NUM_CS   22
+
+// #define PIN_NUM_DC   21
+// #define PIN_NUM_RST  18
+// #define PIN_NUM_BCKL 5
+
 
 // Set initial input parameters
 enum Ascale {
@@ -34,14 +50,6 @@ uint32_t Now = 0;        // used to calculate integration interval
 
 // Variables to hold latest sensor data values
 float ax, ay, az, gx, gy, gz, mx, my, mz;
-
-// Arrays for sending via network
-
-char buffer[10];
-const char* sprinf_mask = "%f";
-
-
-uint8_t message_length, decincrent = 0;
 
 // String length sizing based on various values
 uint8_t before_p_l = 1,
@@ -72,6 +80,14 @@ float SelfTest[6];
 const bool SerialDebug = true;
 
 
+// This function is called (in irq context!) just before a transmission starts. It will
+// set the D/C line to the value indicated in the user field.
+void sensr_spi_pre_transfer_callback(spi_transaction_t *t)  {
+	// int dc=(int)t->user;
+	// gpio_set_level(PIN_NUM_DC, dc);
+}
+
+
 // i2c master initialization
 void i2c_master_init() {
 	printf("i2c bus initialization...\n");
@@ -81,9 +97,162 @@ void i2c_master_init() {
 	conf.scl_io_num = PIN_CLK;
 	conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
 	conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
-	conf.master.clk_speed = 2000;
+	conf.master.clk_speed = 350000;
 	i2c_param_config(I2C_NUM_0, &conf);
 	i2c_driver_install(I2C_NUM_0, I2C_MODE_MASTER, 0, 0, 0);
+}
+
+
+// Send a command to the LCD. Uses spi_device_transmit, which waits until the transfer is complete.
+void sensor_cmd(spi_device_handle_t spi, const uint8_t command) {
+    esp_err_t ret;
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));       // Zero out the transaction
+    t.length = 8;                     // Command is 8 bits
+    t.tx_buffer = &command;               // The data is the cmd itself
+    // t.user = (void*) 0;                // D/C needs to be set to 0
+    ret = spi_device_transmit(spi, &t);  // Transmit!
+    assert(ret == ESP_OK);            // Should have had no issues.
+}
+
+// Send data to the sensor. Uses spi_device_transmit, which waits until the transfer is complete.
+void sensor_data(spi_device_handle_t spi, const uint8_t *data, int len) {
+    esp_err_t ret;
+    spi_transaction_t t;
+    if (len == 0) return;             	// no need to send anything
+    memset(&t, 0, sizeof(t));       	// Zero out the transaction
+    t.length = len * 8;                 // Len is in bytes, transaction length is in bits.
+    t.tx_buffer = data;               	// Data
+    t.user = (void*) 1;                	// D/C needs to be set to 1
+    ret = spi_device_transmit(spi, &t);	// Transmit!
+    assert(ret == ESP_OK);            	// Should have had no issues.
+}
+
+uint32_t sensor_get_id(spi_device_handle_t spi)  {
+    //get_id cmd
+    sensor_cmd(spi, MPUREG_WHOAMI);
+
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length = 8*4;
+    t.flags = SPI_TRANS_USE_RXDATA;
+    // t.user = (void*)1;
+
+    esp_err_t ret = spi_device_transmit(spi, &t);
+    assert( ret == ESP_OK );
+
+    return *(uint32_t*)t.rx_data;
+}
+
+
+
+#define SYNC0 0xFE
+#define SYNC1 0xFF
+
+
+int32_t three_bytes_to_int(uint8_t *bytes) {
+    uint32_t tmp = (((uint32_t)bytes[0]) << 24) | (((uint32_t)bytes[1]) << 16) | (((uint32_t)bytes[2]) << 8 );
+    return *((int32_t *)&tmp) / (1 << 8);
+}
+
+int do_spi_transaction(spi_device_handle_t spi, uint8_t cmd, uint8_t len, uint8_t *data_out, uint8_t *data_in) {
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));       //Zero out the transaction
+    t.length = len * 8;
+    t.tx_buffer = data_out;
+    t.rx_buffer = data_in;
+    t.cmd = cmd;
+    esp_err_t ret;
+    ret = spi_device_transmit(spi, &t);  //Transmit!
+    return ret;
+}
+
+
+int read_spi_register(spi_device_handle_t spi, uint8_t command, uint8_t *databuff) {
+    uint8_t data_out[3] = {0x00, 0x00, 0x00};
+    return do_spi_transaction(spi, command << 1, sizeof(data_out), data_out, databuff);
+}
+
+int read_accel(spi_device_handle_t spi, float *temp) {
+    int err;
+    uint8_t data_out[3];
+    err = read_spi_register(spi, MPU6050_ACCEL_XOUT_H, data_out);
+    int32_t reg_val = three_bytes_to_int(data_out);
+    *temp = reg_val / (float) (1 << 16);
+    return err;
+}
+
+
+
+
+void spi_sensor_init() {
+	esp_err_t ret;
+    spi_device_handle_t sensor_spi;
+    spi_bus_config_t buscfg = {
+        .miso_io_num = PIN_NUM_MISO,
+        .mosi_io_num = PIN_NUM_MOSI,
+        .sclk_io_num = PIN_NUM_CLK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1
+    };
+    spi_device_interface_config_t devcfg = {
+        .clock_speed_hz = 8*1000*1000,            // Clock out at 8 MHz
+        .mode = 0,                                // SPI mode 0
+        .spics_io_num = PIN_NUM_CS,               // CS pin
+        .queue_size = 1,                          // We want to be able to queue 3 transactions at a time
+        // .pre_cb = sensr_spi_pre_transfer_callback,// Specify pre-transfer callback to handle D/C line
+    };
+    // Initialize the SPI bus
+    ret = spi_bus_initialize(HSPI_HOST, &buscfg, 1);	// last arg is for DMA
+    assert(ret == ESP_OK);
+
+    if(ret == ESP_OK) printf("\nSPI BUS STARTED!\n");
+
+    // Attach the sensor to the SPI bus
+    ret = spi_bus_add_device(HSPI_HOST, &devcfg, &sensor_spi);
+    assert(ret == ESP_OK);
+
+    if(ret == ESP_OK) printf("\nmpu9250 sensor added over SPI!\n");
+
+    // detect sensor type
+    uint32_t sensor_id = sensor_get_id(sensor_spi);
+
+    printf("\nSENSOR ID: %d\n", sensor_id);
+
+    // float temp;
+
+    // read_accel(sensor_spi, &temp);
+    // printf("Temp is: %x\n", temp);
+
+    // if ( sensor_id == 0 ) {
+    //     //zero, ili
+    //     sensor_detected_type = sensor_TYPE_ILI;
+    //     printf("ILI9341 detected...\n");   
+    // } else {
+    //     // none-zero, ST
+    //     sensor_detected_type = sensor_TYPE_ST;
+    //     printf("ST7789V detected...\n");
+    // }
+
+    // sensor_type = sensor_detected_type;
+    // printf("LCD initialization.\n");   
+    // sensor_init_cmds = ili_init_cmds;
+
+    // //Send all the commands
+    // while (sensor_init_cmds[cmd].databytes!=0xff) {
+    //     sensor_cmd(sensor_spi, sensor_init_cmds[cmd].cmd);
+    //     sensor_data(sensor_spi, sensor_init_cmds[cmd].data, sensor_init_cmds[cmd].databytes&0x1F);
+    //     if (sensor_init_cmds[cmd].databytes&0x80) {
+    //         vTaskDelay(100 / portTICK_RATE_MS);
+    //     }
+    //     cmd++;
+    // }
+
+    // sensor_cmd(sensor_spi, MPUREG_WHOAMI);
+    // sensor_data(sensor_spi, );
+
+    // ///Enable backlight
+    // gpio_set_level(PIN_NUM_BCKL, 0);
 }
 
 uint8_t readByte(uint8_t address, uint8_t subAddress) {
@@ -95,7 +264,7 @@ uint8_t readByte(uint8_t address, uint8_t subAddress) {
 	i2c_master_write_byte(cmd, (address << 1) | I2C_MASTER_WRITE, ACK_CHECK_EN);     // queue to write slave i2c address to bus
 	i2c_master_write_byte(cmd, subAddress, ACK_CHECK_EN);  // queue to write slave's register i2c address to bus
 	i2c_master_stop(cmd);           // Queue stopping bit
-	i2c_master_cmd_begin(I2C_NUM_0, cmd, 100);
+	i2c_master_cmd_begin(I2C_NUM_0, cmd, 100 / portTICK_PERIOD_MS);
 	i2c_cmd_link_delete(cmd);
 
 	cmd = i2c_cmd_link_create();
@@ -103,7 +272,7 @@ uint8_t readByte(uint8_t address, uint8_t subAddress) {
 	i2c_master_write_byte(cmd, (address << 1) | I2C_MASTER_READ, ACK_CHECK_EN);
 	i2c_master_read_byte(cmd, &data, NACK_VAL);
 	i2c_master_stop(cmd);
-	i2c_master_cmd_begin(I2C_NUM_0, cmd, 100);
+	i2c_master_cmd_begin(I2C_NUM_0, cmd, 100 / portTICK_PERIOD_MS);
 	i2c_cmd_link_delete(cmd);
 
 	return data;   // return data read from slave register
@@ -119,21 +288,25 @@ void writeByte(uint8_t address, uint8_t subAddress, uint8_t data) {
 	i2c_master_write_byte(cmd, subAddress, ACK_CHECK_EN);  // queue to write slave's register i2c address to bus
 	i2c_master_write_byte(cmd, data, ACK_CHECK_EN);
 	i2c_master_stop(cmd);
-	i2c_master_cmd_begin(I2C_NUM_0, cmd, 500);
+	i2c_master_cmd_begin(I2C_NUM_0, cmd, 500 / portTICK_PERIOD_MS);
 	// esp_err_t ret = i2c_master_cmd_begin(I2C_MASTER_NUM, cmd, 1000);
 	i2c_cmd_link_delete(cmd);
 }
 
-void readBytes(uint8_t address, uint8_t subAddress, uint8_t count, uint8_t* destination_pointer) {
+static esp_err_t readBytes(uint8_t address, uint8_t subAddress, uint8_t count, uint8_t* destination_pointer) {
 	i2c_cmd_handle_t cmd;
+	int ret;
 
 	cmd = i2c_cmd_link_create();
 	i2c_master_start(cmd);
 	i2c_master_write_byte(cmd, (address << 1) | I2C_MASTER_WRITE, ACK_CHECK_EN);
 	i2c_master_write_byte(cmd, subAddress, ACK_CHECK_EN);
 	i2c_master_stop(cmd);
-	i2c_master_cmd_begin(I2C_NUM_0, cmd, 2);	// ms delay
+	ret = i2c_master_cmd_begin(I2C_NUM_0, cmd, 100 / portTICK_RATE_MS);	// max ms delay to wait
 	i2c_cmd_link_delete(cmd);
+
+    if(ret != ESP_OK) return ret;
+    // vTaskDelay(3 / portTICK_RATE_MS); // kinda useless
 
 	cmd = i2c_cmd_link_create();
 	i2c_master_start(cmd);
@@ -144,10 +317,20 @@ void readBytes(uint8_t address, uint8_t subAddress, uint8_t count, uint8_t* dest
 		nack = (ii == count-1) ? NACK_VAL : ACK_VAL;    // NACK_VAL for last reading
 		i2c_master_read_byte(cmd, destination_pointer+ii, nack);
 	}
+	// i2c_master_read(cmd, destination_pointer, count, NACK_VAL);
+
 	i2c_master_stop(cmd);
-	i2c_master_cmd_begin(I2C_NUM_0, cmd, 2);	// ms delay
+	ret = i2c_master_cmd_begin(I2C_NUM_0, cmd, 100 / portTICK_PERIOD_MS);	// max ms delay delay to wait
 	i2c_cmd_link_delete(cmd);
-	// vTaskDelay(5/portTICK_PERIOD_MS);
+	// vTaskDelay(3 / portTICK_RATE_MS); // kinda useless
+
+	return ret;
+}
+
+void mpu_whoami_i2c() {
+	uint8_t whoami = readByte(MPU6050_I2C_ADDRESS, WHO_AM_I_MPU6050);  // Read WHO_AM_I register for MPU-6050
+	printf("I AM 0x%x\n\r", whoami);
+	printf("I SHOULD BE 0x68 or 0x73 for mpu9255\n\r");
 }
 
 // ==========================================================================
@@ -316,6 +499,7 @@ void MPU9150_calibrate(float * dest1, float * dest2) {
 		gyro_bias[0]  += (int32_t) gyro_temp[0];
 		gyro_bias[1]  += (int32_t) gyro_temp[1];
 		gyro_bias[2]  += (int32_t) gyro_temp[2];
+		vTaskDelay(5 / portTICK_RATE_MS);
 	}
 	accel_bias[0] /= (int32_t) packet_count; // Normalize sums to get average count biases
 	accel_bias[1] /= (int32_t) packet_count;
@@ -446,9 +630,13 @@ void determineStartPosition() {
 		ay_mean = (float)accelCount[1]*aRes;
 		az_mean = (float)accelCount[2]*aRes;
 
-		ax_0 = (ax_0 + ax_mean)/2.;
-		ay_0 = (ay_0 + ay_mean)/2.;
-		az_0 = (az_0 + az_mean)/2.;
+		// ax_0 = (ax_0 + ax_mean)/2.;
+		// ay_0 = (ay_0 + ay_mean)/2.;
+		// az_0 = (az_0 + az_mean)/2.;
+
+		ax_0 = ax_mean;
+		ay_0 = ay_mean;
+		az_0 = az_mean;
 
 		printf("Start position is: %g, %g, %g\n", ax_0, ay_0, az_0);
 	}
@@ -459,6 +647,7 @@ void startingAccelData(float * destination) {
 	destination[1] = ay_0;
 	destination[2] = az_0;
 }
+
 
 
 void MPU9150_init() {
@@ -474,10 +663,10 @@ void MPU9150_init() {
 	// Disable FSYNC and set accelerometer and gyro bandwidth to 44 and 42 Hz, respectively;
 	// DLPF_CFG = bits 2:0 = 010; this sets the sample rate at 1 kHz for both
 	// Minimum delay time is 4.9 ms which sets the fastest rate at ~200 Hz
-	writeByte(MPU6050_I2C_ADDRESS, CONFIG, 0x03);
+	writeByte(MPU6050_I2C_ADDRESS, CONFIG, 0x01);
 
 	// Set sample rate = gyroscope output rate/(1 + SMPLRT_DIV)
-	writeByte(MPU6050_I2C_ADDRESS, SMPLRT_DIV, 0x04);  // Use a 200 Hz rate; the same rate set in CONFIG above
+	writeByte(MPU6050_I2C_ADDRESS, SMPLRT_DIV, 0x00);  // Use a 1kHz rate; the same rate set in CONFIG above
 
 	// Set gyroscope full scale range
 	// Range selects FS_SEL and AFS_SEL are 0 - 3, so 2-bit values are left-shifted into positions 4:3
@@ -584,16 +773,16 @@ void mpu_6050_init() {
 
 void sensorStart() {
 	i2c_master_init();
+	mpu_whoami_i2c();
 	mpu_6050_init();
 }
 
 void sensorReset() {
 	// i2c_driver_delete(I2C_NUM_0);
 	// i2c_master_init();
-
-	MPU9150_init();
+	// MPU9150_init();
 }
 
 void sensorStop() {
-	i2c_driver_delete(I2C_NUM_0);
+	// i2c_driver_delete(I2C_NUM_0);
 }
