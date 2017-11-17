@@ -9,6 +9,7 @@
 
 // Variables for Wi-Fi stack handling
 static EventGroupHandle_t wifi_event_group;
+static const int CONNECTED_BIT = BIT0;
 
 // FreeRTOS tasks management
 static BaseType_t xReturned;
@@ -45,6 +46,15 @@ static int frequencies[256];
 // 		printf("%.4lf, ", vData[i]);
 // 	}
 // }
+
+// Calculate average vReal result
+double do_mean_FFT() {
+	double mean_vReal = vReal[0];
+	for (uint16_t i = 1; i < SAMPLES_COUNT; i++) {
+		mean_vReal = (mean_vReal + vReal[i]) / 2.0;
+	}
+	return mean_vReal;
+}
 
 void do_FFT() {
 	// int inner_amount = 0;
@@ -144,12 +154,20 @@ void do_form_message() {
 	// Timestamps
 	// Start
 	strcat(send_msg, "\"time_from_inms\":");
-	snprintf(string_timestamp_buffer, 15, "%LF", stamp_start);
+	string_timestamp_buffer[0] = 0; // clear buffer string
+	snprintf(string_timestamp_buffer, sizeof(string_timestamp_buffer), "%LF", stamp_start);
 	strcat(send_msg, string_timestamp_buffer);
 	strcat(send_msg, ","); 	// next JSON field
 	// End
 	strcat(send_msg, "\"time_till_inms\":");
-	snprintf(string_timestamp_buffer, 15, "%LF", stamp_end);
+	string_timestamp_buffer[0] = 0; // clear buffer string
+	snprintf(string_timestamp_buffer, sizeof(string_timestamp_buffer), "%LF", stamp_end);
+	strcat(send_msg, string_timestamp_buffer);
+	strcat(send_msg, ","); 	// next JSON field
+	// Mean FFT
+	strcat(send_msg, "\"mean_fft\":");
+	string_timestamp_buffer[0] = 0; // clear buffer string
+	snprintf(string_timestamp_buffer, sizeof(string_timestamp_buffer), "%lf", do_mean_FFT());
 	strcat(send_msg, string_timestamp_buffer);
 	strcat(send_msg, "}");	// closing JSON symbol
 	// Append info -- ending
@@ -366,7 +384,9 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 
 			// spi_sensor_init();
 			// adc_init();
-			initTimeSystem();
+			
+			// Init RTC with SNTP sync - will be performed after Wi-Fi connection
+			initTimeSystem(wifi_event_group);
 			sensorStart();
 
 			// Switch between MQTT and raw TCP

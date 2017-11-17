@@ -50,9 +50,6 @@
 	// System
     #define MS_IN_US 1000 // milliseconds in microseconds
 
-	// Others
-	static int CONNECTED_BIT = BIT0;
-
 	// Helpful functions
     void delay_in_ms(int amount);
     void deviceInfo();
