@@ -16,6 +16,7 @@
 #include "esp_attr.h"
 #include "esp_sleep.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 
 // FreeRTOS libs
 #include "freertos/FreeRTOS.h"
@@ -54,5 +55,6 @@
     void delay_in_ms(int amount);
     void deviceInfo();
     void deviceRestart();
+    char* pseudo_guid_generator();
 
 #endif

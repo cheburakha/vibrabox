@@ -8,6 +8,9 @@
 #include "microsd.h"
 // #include "ADC_sensor.h"
 
+// Device unique ID
+static char DEVICESN[42];
+
 // Variables for Wi-Fi stack handling
 static EventGroupHandle_t wifi_event_group;
 static const int CONNECTED_BIT = BIT0;
@@ -435,25 +438,6 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 	return ESP_OK;
 }
 
-// Attemp to start wi-fi and connect to AP
-static void wifi_conn_init(void) {
-	wifi_event_group = xEventGroupCreate();
-	ESP_ERROR_CHECK(esp_event_loop_init(wifi_event_handler, NULL));
-	wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-	ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-	ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-	wifi_config_t wifi_config = {
-		.sta = {
-			.ssid = CONFIG_WIFI_SSID,
-			.password = CONFIG_WIFI_PASSWORD,
-		},
-	};
-	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-	ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
-	printf("start the WIFI SSID:[%s] password:[%s]\n", CONFIG_WIFI_SSID, CONFIG_WIFI_PASSWORD);
-	ESP_ERROR_CHECK(esp_wifi_start());
-}
-
 // Init SD and if success - then make files dancing
 void casablanca() {
 	if( sd_init() ) {
@@ -521,12 +505,70 @@ void casablanca() {
 	}
 }
 
+// Obtain device's unique ID (from internal SPI flash or generate new one)
+// That unique ID is meaningful for MQTT network and SD writing purposes
+void retrieveDeviceSN() {
+	// Total SN length assumed to be 20
+	static char SN[42]; // 42th is '\0'
+	SN[0] = 0;	 		// clear string
+
+	nvs_handle my_handle;
+
+	// Generate NEW SN if not present
+	strcat(SN, "esp-");					// 4-symbol prefix
+	strcat(SN, pseudo_guid_generator());// 36-symbol pseudo GUID
+
+	// Set the final string to global variable
+	strcat(DEVICESN, SN);
+}
+
+static void initSystem() {
+	printf("[SYSTEM] Free memory: %d bytes\n", esp_get_free_heap_size());
+
+	// Non-Volatile Storage partition initialization
+	// Call it before TCP/IP stack init - TCP testing needs NVS for some purposes
+	esp_err_t err = nvs_flash_init();
+	if (err == ESP_ERR_NVS_NO_FREE_PAGES) {
+        // NVS partition was truncated and needs to be erased
+        // Retry nvs_flash_init
+        printf("[SYSTEM] NVS resetting!\n");
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK( err );
+
+	// Set device serial number
+	retrieveDeviceSN();
+	printf("[SYSTEM] Device serial number is: %s\n", DEVICESN);
+}
+
+// Create TCP stack and attemp to start wi-fi and connect to AP
+static void initNetwork() {
+	tcpip_adapter_init();
+	wifi_event_group = xEventGroupCreate();
+	ESP_ERROR_CHECK(esp_event_loop_init(wifi_event_handler, NULL));
+	wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+	ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+	ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+	wifi_config_t wifi_config = {
+		.sta = {
+			.ssid = CONFIG_WIFI_SSID,
+			.password = CONFIG_WIFI_PASSWORD,
+		},
+	};
+	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+	ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
+	printf("start the WIFI SSID:[%s] password:[%s]\n", CONFIG_WIFI_SSID, CONFIG_WIFI_PASSWORD);
+	ESP_ERROR_CHECK(esp_wifi_start());
+}
+
 // Main APP enter point
 void app_main() {
 	printf("[APP] Startup..\n");
-	printf("[APP] Free memory: %d bytes\n", esp_get_free_heap_size());
-	
-	nvs_flash_init();
-	tcpip_adapter_init();
-	wifi_conn_init();
+
+	// Init flash, get device ID, check stats
+	initSystem();
+
+	// Start network stack
+	initNetwork();
 }
