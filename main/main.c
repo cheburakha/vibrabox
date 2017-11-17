@@ -5,6 +5,7 @@
 #include "apptime.h"
 #include "MPU6050.h"
 #include "arduinoFFT.h"
+#include "microsd.h"
 // #include "ADC_sensor.h"
 
 // Variables for Wi-Fi stack handling
@@ -16,13 +17,11 @@ static BaseType_t xReturned;
 static TaskHandle_t xSendClientTask = NULL;
 
 // FreeRTOS ticks since whole device started, one tick is 1ms (configured in make SDK)
-// unsigned long long measurement_ticks[250];
 long double  stamp_start = 0,
 			 stamp_end = 0;
 
-// String output variables
+// String output variable
 char send_msg[3500];
-const char divider_string[] = ",";
 
 // Acceleration sensor measuring
 static int16_t acceleration_raw[3];
@@ -138,7 +137,8 @@ void do_sensor_measurements() {
 
 // Append system info, magnitudes from FFT and timestamps into a single JSON message
 void do_form_message() {
-	unsigned int count_to_out = SAMPLES_COUNT/2; // pick a half of FFT
+	unsigned int count_to_out = SAMPLES_COUNT/2; // pick a half of FFT output
+	const char divider_string[] = ",";
 
 	send_msg[0] = 0;		// clear message string
 	strcat(send_msg, "{");	// opening JSON symbol
@@ -452,6 +452,73 @@ static void wifi_conn_init(void) {
 	ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
 	printf("start the WIFI SSID:[%s] password:[%s]\n", CONFIG_WIFI_SSID, CONFIG_WIFI_PASSWORD);
 	ESP_ERROR_CHECK(esp_wifi_start());
+}
+
+// Init SD and if success - then make files dancing
+void casablanca() {
+	if( sd_init() ) {
+		char directory[] = "sensors";
+
+		// Final file path _INSIDE SDCARD LIB_ will be as exampled: "/sdcard/sensor1/20171212.txt"
+		// There it will be as sensor1/20171212.txt
+		char dated_filename[40];
+		snprintf(dated_filename, sizeof(dated_filename), "%s/%s.txt", directory, getDateByMask());
+
+		// SD directory and file detection 
+		if( sd_file_exists(dated_filename) ) {
+			printf("File exists!\n");
+			sd_file_delete(dated_filename);
+		}
+
+		// SD card write cycle
+		if( sd_file_create(dated_filename) ) {
+			// Open file for appending into it after remaining contents
+			FILE* created_file = sd_file_open(dated_filename, "a");// append mode
+
+			const int seconds = 10;
+			const int frequency = 256;
+
+			// Fill text-datablock
+			for(int outerator = 0; outerator < seconds; outerator++) {
+				// Place timestamp part
+				char timestamp_str[16];
+				snprintf(timestamp_str, sizeof(timestamp_str), "%LF\r\n", whatCurrentMilliTimeIs());
+				
+				sd_file_append(created_file, timestamp_str);
+	
+				do_sensor_measurements();
+				do_FFT();
+				
+				// Place FFT magnitudes part
+				for(int iterator = 0; iterator < frequency; iterator++) {
+					// Place magnitude and divider
+					char measure_str[12];
+					snprintf(measure_str, sizeof(measure_str), "%lf", vReal[iterator]);
+
+					sd_file_append(created_file, measure_str);
+					if(iterator != frequency-1) sd_file_append(created_file, ",");
+				}
+				sd_file_append(created_file, "\r\n");
+			}
+			sd_file_close(created_file);
+		}
+
+		// SD binary write cycle
+		sd_directory_create("binary_sensors");
+		dated_filename[0] = 0;	// clear string
+		snprintf(dated_filename, sizeof(dated_filename), "%s/%s.bin", "binary_sensors", getDateByMask());
+
+		// SD card write cycle
+		if( sd_file_create(dated_filename) ) {
+			FILE* created_file = sd_file_open(dated_filename, "wb");// write binary mode
+			sd_file_close(created_file);
+
+			sd_rewrite_binary_example(dated_filename);
+		}
+
+		// Uninit the SD card
+		sd_uninit();
+	}
 }
 
 // Main APP enter point
