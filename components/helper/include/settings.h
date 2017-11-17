@@ -4,7 +4,7 @@
 	// Connection settings
 	// #define CONFIG_WIFI_SSID "jet"
 	// #define CONFIG_WIFI_PASSWORD "87654jet"
-	#define CONFIG_WIFI_SSID "vahvaifai"
+	#define CONFIG_WIFI_SSID "TheCisco3000"
 	#define CONFIG_WIFI_PASSWORD "k034782k"
 	
 	#define SNTP_HOST "pool.ntp.org"
