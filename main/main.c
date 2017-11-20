@@ -9,15 +9,16 @@
 // #include "ADC_sensor.h"
 
 // Device unique ID
-static char DEVICESN[42];
+static char DEVICESN[41];
+static char MQTT_ROOM[120];
 
 // Variables for Wi-Fi stack handling
 static EventGroupHandle_t wifi_event_group;
 static const int CONNECTED_BIT = BIT0;
 
 // FreeRTOS tasks management
-static BaseType_t xReturned;
-static TaskHandle_t xSendClientTask = NULL;
+BaseType_t xReturned;
+TaskHandle_t xSendClientTask = NULL;
 
 // FreeRTOS ticks since whole device started, one tick is 1ms (configured in make SDK)
 long double  stamp_start = 0,
@@ -215,9 +216,13 @@ void do_form_message() {
 	strcat(send_msg, "}");	// closing JSON symbol
 }
 
-static void mqtt_send_task(void *pvParam) {
-	printf("Cycle MQTT task started, awaiting ...\n");
+static void mqtt_cycle_task(void *pvParam) {
+	printf("Cycle MQTT task started, doing the inits ...\n");
 	vTaskDelay(1000 / portTICK_RATE_MS);
+
+	// Init RTC with SNTP sync - will be performed after Wi-Fi connection
+	initTimeSystem(wifi_event_group);
+	sensorStart();
 
 	// Receive MQTT sending object
 	mqtt_client *client = (mqtt_client *)pvParam;
@@ -228,14 +233,15 @@ static void mqtt_send_task(void *pvParam) {
 		do_FFT();
 		do_form_message();
 
-		printf("MQTT publishing...\n");
+		printf("MQTT publishing to room '%s'...\n", MQTT_ROOM);
+
 		mqtt_publish(client, MQTT_ROOM, send_msg, strlen(send_msg), 0, 0);
 	}
 	vTaskDelete(NULL); 	// task closes itself
 }
 
 
-static void tcp_send_task(void *pvParam) {
+static void tcp_cycle_task(void *pvParam) {
 	struct sockaddr_in tcpServerAddr;
 	tcpServerAddr.sin_addr.s_addr = inet_addr(HOST_IP);
 	tcpServerAddr.sin_family = AF_INET;
@@ -307,22 +313,20 @@ void connected_cb(void *self, void *params) {
 
 	// mqtt_subscribe(client, MQTT_ROOM, 0);
 	printf("Connected to MQTT broker!\n");
-
 	if(xSendClientTask == NULL) {
+		// xReturned = xTaskCreate(mqtt_cycle_task, "mqtt_cycle_task", 4096, NULL, 5, &xSendClientTask);
+		xReturned = xTaskCreatePinnedToCore(mqtt_cycle_task, "mqtt_cycle_task", 8 * 1024, client, 5, &xSendClientTask, 1);
 		printf("Creating main cycle task..\n");
-		// xReturned = xTaskCreate(&mqtt_send_task, "mqtt_send_task", 4096, NULL, 5, xSendClientTask);
-		xReturned = xTaskCreatePinnedToCore(&mqtt_send_task, "mqtt_send_task", 8 * 1024, client, 5, xSendClientTask, 1);
 	} else {
-		printf("Resuming a cycle task..\n");
 		vTaskResume(xSendClientTask);
+		printf("Resuming a cycle task..\n");
 	}
 }
 void disconnect_cb(void *self, void *params) {
 	printf("Disconnecting..\n");
 	if(xSendClientTask != NULL) {
-		printf("Pausing a cycle task..\n");
 		vTaskSuspend(xSendClientTask);
-		vTaskDelay(1000 / portTICK_RATE_MS);
+		printf("Pausing a cycle task..\n");
 	}
 }
 void subscribe_cb(void *self, void *params) {
@@ -371,8 +375,8 @@ mqtt_settings mqtt_client_settings = {
 	.connected_cb = connected_cb,
 	.disconnect_cb = disconnect_cb,
 	// .reconnect_cb = reconnect_cb,
-	.subscribe_cb = subscribe_cb,
-	.publish_cb = publish_cb,
+	// .subscribe_cb = subscribe_cb,
+	// .publish_cb = publish_cb,
 	.data_cb = data_cb
 };
 
@@ -387,26 +391,14 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 
 			// spi_sensor_init();
 			// adc_init();
-			
-			// Init RTC with SNTP sync - will be performed after Wi-Fi connection
-			initTimeSystem(wifi_event_group);
-			sensorStart();
 
-			// Switch between MQTT and raw TCP
-			if(USE_MQTT) {
-				// Connect to MQTT server
-				mqtt_start(&mqtt_client_settings);
-			} else {
-				// Connect to TCP server
-				if(xSendClientTask == NULL) {
-					printf("Creating main cycle task..\n");
-					// xReturned = xTaskCreate(&tcp_send_task, "tcp_send_task", 4096, NULL, 5, xSendClientTask);
-					xReturned = xTaskCreatePinnedToCore(&tcp_send_task, "tcp_send_task", 8 * 1024, NULL, 5, xSendClientTask, 1);
-				} else {
-					printf("Resuming a cycle task..\n");
-					vTaskResume(xSendClientTask);
-				}
-			}
+			// Connect to MQTT server with serial number of current device
+			mqtt_client_settings.client_id[0] = 0;
+			strcpy(mqtt_client_settings.client_id, DEVICESN);
+			// Generate according ROOM path
+			MQTT_ROOM[0] = 0;
+			snprintf(MQTT_ROOM, sizeof(MQTT_ROOM), "%s%s/mpu9255", MQTT_ROOM_PREFIX, DEVICESN);
+			mqtt_start(&mqtt_client_settings);
 
 			break;
 
@@ -417,18 +409,8 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 			   auto-reassociate. */
 			esp_wifi_connect();
 			
-			// Switch between MQTT and raw TCP
-			if(USE_MQTT) {
-				// Disconnect form MQTT server
-				mqtt_stop();
-			} else {
-				// Pause TCP connection
-				if(xSendClientTask != NULL) {
-					printf("Pausing a cycle task..\n");
-					vTaskSuspend(xSendClientTask);
-					vTaskDelay(1000 / portTICK_RATE_MS);
-				}
-			}
+			// Disconnect form MQTT server
+			mqtt_stop();
 
 			xEventGroupClearBits(wifi_event_group, CONNECTED_BIT);
 			break;
@@ -509,17 +491,57 @@ void casablanca() {
 // That unique ID is meaningful for MQTT network and SD writing purposes
 void retrieveDeviceSN() {
 	// Total SN length assumed to be 20
-	static char SN[42]; // 42th is '\0'
-	SN[0] = 0;	 		// clear string
+	char obtained_SN[41]; // 41th is '\0'
+	obtained_SN[0] = 0;	// clear string
+	size_t SN_length = sizeof(obtained_SN);
 
-	nvs_handle my_handle;
+	nvs_handle flash_handler;
+	esp_err_t err = nvs_open("storage", NVS_READWRITE, &flash_handler);
 
-	// Generate NEW SN if not present
-	strcat(SN, "esp-");					// 4-symbol prefix
-	strcat(SN, pseudo_guid_generator());// 36-symbol pseudo GUID
+	if (err == ESP_OK) {
+		printf("[SYSTEM] Reading serial number from NVS ...\n");
+		bool sn_remains_in_flash = false;
+
+		// Try to get serial number from device's internal flash
+		err = nvs_get_str(flash_handler, "serial_number", obtained_SN, &SN_length);
+		switch (err) {
+			case ESP_OK:
+				printf("[SYSTEM] Done reading, serial number is: '%s'\n", obtained_SN);
+				sn_remains_in_flash = true;
+				break;
+			case ESP_ERR_NVS_NOT_FOUND:
+				printf("[SYSTEM] There is no serial number in flash yet!\n");
+				break;
+			case ESP_ERR_NVS_INVALID_LENGTH:
+				printf("[SYSTEM] Length is not sufficient!\n");
+				break;
+			default :
+				printf("[SYSTEM] Error (%d) for serial number reading!\n", err);
+		}
+
+		// Generate new serial number if not present
+		if(!sn_remains_in_flash) {
+			strcat(obtained_SN, "esp-");					// 4-symbol prefix
+			strcat(obtained_SN, pseudo_guid_generator());	// 36-symbol pseudo GUID
+			
+			// Write generated serial to flash
+			err = nvs_set_str(flash_handler, "serial_number", obtained_SN);
+			printf("[SYSTEM] Writing updates in NVS: %s\n", (err != ESP_OK) ? "failed!" : "done");
+
+			// Commit written value - after setting any values, nvs_commit()
+			// must be called to ensure changes are written to flash storage.
+			err = nvs_commit(flash_handler);
+			printf("[SYSTEM] Committing updates in NVS: %s\n", (err != ESP_OK) ? "failed!" : "done");
+		}
+		
+		// Close storage handler
+		nvs_close(flash_handler);
+	} else {
+		printf("[SYSTEM] Error (%d) opening NVS handle!\n", err);
+	}
 
 	// Set the final string to global variable
-	strcat(DEVICESN, SN);
+	strcat(DEVICESN, obtained_SN);
 }
 
 static void initSystem() {
@@ -529,13 +551,13 @@ static void initSystem() {
 	// Call it before TCP/IP stack init - TCP testing needs NVS for some purposes
 	esp_err_t err = nvs_flash_init();
 	if (err == ESP_ERR_NVS_NO_FREE_PAGES) {
-        // NVS partition was truncated and needs to be erased
-        // Retry nvs_flash_init
-        printf("[SYSTEM] NVS resetting!\n");
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK( err );
+		// NVS partition was truncated and needs to be erased
+		// Retry nvs_flash_init
+		printf("[SYSTEM] NVS resetting!\n");
+		ESP_ERROR_CHECK(nvs_flash_erase());
+		err = nvs_flash_init();
+	}
+	ESP_ERROR_CHECK( err );
 
 	// Set device serial number
 	retrieveDeviceSN();

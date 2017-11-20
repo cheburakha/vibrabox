@@ -13,7 +13,7 @@ time_t  unixtime_now = 0,
 
 struct tm timeinfo = { 0 };
 char strftime_buf[64];
-long long ticks_when_synced = 0; 
+long long ticks_when_synced = 0;
 
 static const int SNTP_CONNECTED_BIT = BIT0;
 

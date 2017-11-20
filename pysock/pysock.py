@@ -52,7 +52,7 @@ mqtt_host = 'localhost'
 mqtt_oblako = '5.9.57.162'
 mqtt_port = 1883
 mqtt_keepalive = 60
-mqtt_room = "/neuroautomatica/server"
+mqtt_room = "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/mpu9255"
 
 # # MQTT callbacks
 def on_connect(client, userdata, flags, rc):

@@ -14,7 +14,7 @@
 	#define USE_MQTT true
 	#define HOST_IP "5.9.57.162" 	// or "10.66.81.250"
 	#define MQTT_PORT 1883  		// unencrypted, 8883 for encrypted
-	#define MQTT_ROOM "/neuroautomatica/server"
+	#define MQTT_ROOM_PREFIX "/neuroautomatica/"
 	#define TCPServerPort 8080
 
 #endif
