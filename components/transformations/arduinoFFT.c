@@ -2,8 +2,8 @@
 #include "include/arduinoFFT.h"
 
 /* Private function */
-static void arduinoFFT_Swap(double *x, double *y) {
-	double temp = *x;
+static void arduinoFFT_Swap(float *x, float *y) {
+	float temp = *x;
 	*x = *y;
 	*y = temp;
 }
@@ -12,7 +12,7 @@ uint8_t arduinoFFT_Revision(void) {
 	return(FFT_LIB_REV);
 }
 
-void arduinoFFT_Powered_Compute(double *vReal, double *vImag, uint16_t samples, uint8_t power, uint8_t dir) {
+void arduinoFFT_Powered_Compute(float *vReal, float *vImag, uint16_t samples, uint8_t power, uint8_t dir) {
 /* Computes in-place complex-to-complex FFT */
 	/* Reverse bits */
 	uint16_t j = 0;
@@ -30,25 +30,25 @@ void arduinoFFT_Powered_Compute(double *vReal, double *vImag, uint16_t samples, 
 	}
 
 	/* Compute the FFT  */
-	double c1 = -1.0;
-	double c2 = 0.0;
+	float c1 = -1.0;
+	float c2 = 0.0;
 	uint16_t l2 = 1;
 	for (uint8_t l = 0; (l < power); l++) {
 		uint16_t l1 = l2;
 		l2 <<= 1;
-		double u1 = 1.0;
-		double u2 = 0.0;
+		float u1 = 1.0;
+		float u2 = 0.0;
 		for (j = 0; j < l1; j++) {
 			 for (uint16_t i = j; i < samples; i += l2) {
 					uint16_t i1 = i + l1;
-					double t1 = u1 * vReal[i1] - u2 * vImag[i1];
-					double t2 = u1 * vImag[i1] + u2 * vReal[i1];
+					float t1 = u1 * vReal[i1] - u2 * vImag[i1];
+					float t2 = u1 * vImag[i1] + u2 * vReal[i1];
 					vReal[i1] = vReal[i] - t1;
 					vImag[i1] = vImag[i] - t2;
 					vReal[i] += t1;
 					vImag[i] += t2;
 			 }
-			 double z = ((u1 * c1) - (u2 * c2));
+			 float z = ((u1 * c1) - (u2 * c2));
 			 u2 = ((u1 * c2) + (u2 * c1));
 			 u1 = z;
 		}
@@ -75,25 +75,25 @@ uint8_t arduinoFFT_Exponent(uint16_t value) {
 	return(result);
 }
 
-void arduinoFFT_Compute(double *vReal, double *vImag, uint16_t samples, uint8_t dir) {
+void arduinoFFT_Compute(float *vReal, float *vImag, uint16_t samples, uint8_t dir) {
 	arduinoFFT_Powered_Compute(vReal, vImag, samples, arduinoFFT_Exponent(samples), dir);
 }
 
-void arduinoFFT_ComplexToMagnitude(double *vReal, double *vImag, uint16_t samples) {
+void arduinoFFT_ComplexToMagnitude(float *vReal, float *vImag, uint16_t samples) {
 /* vM is half the size of vReal and vImag */
 	for (uint16_t i = 0; i < samples; i++) {
 		vReal[i] = sqrt(sq(vReal[i]) + sq(vImag[i]));
 	}
 }
 
-void arduinoFFT_Windowing(double *vData, uint16_t samples, uint8_t windowType, uint8_t dir) {
+void arduinoFFT_Windowing(float *vData, uint16_t samples, uint8_t windowType, uint8_t dir) {
 /* Weighing factors are computed once before multiple use of FFT */
 /* The weighing function is symmetric; half the weighs are recorded */
-	double samplesMinusOne = (double) (samples - 1.0);
+	float samplesMinusOne = (float) (samples - 1.0);
 	for (uint16_t i = 0; i < (samples >> 1); i++) {
-		double indexMinusOne = (double) i;
-		double ratio = (indexMinusOne / samplesMinusOne);
-		double weighingFactor = 1.0;
+		float indexMinusOne = (float) i;
+		float ratio = (indexMinusOne / samplesMinusOne);
+		float weighingFactor = 1.0;
 		/* Compute and record weighting factor */
 		switch (windowType) {
 		case FFT_WIN_TYP_RECTANGLE: /* rectangle (box car) */
@@ -129,8 +129,8 @@ void arduinoFFT_Windowing(double *vData, uint16_t samples, uint8_t windowType, u
 	}
 }
 
-double arduinoFFT_MajorPeak(double *vD, uint16_t samples, double samplingFrequency) {
-	double maxY = 0;
+float arduinoFFT_MajorPeak(float *vD, uint16_t samples, float samplingFrequency) {
+	float maxY = 0;
 	uint16_t IndexOfMaxY = 0;
 	for (uint16_t i = 1; i < ((samples >> 1) - 1); i++) {
 		if ((vD[i-1] < vD[i]) && (vD[i] > vD[i+1])) {
@@ -140,8 +140,8 @@ double arduinoFFT_MajorPeak(double *vD, uint16_t samples, double samplingFrequen
 			}
 		}
 	}
-	double delta = 0.5 * ((vD[IndexOfMaxY-1] - vD[IndexOfMaxY+1]) / (vD[IndexOfMaxY-1] - (2.0 * vD[IndexOfMaxY]) + vD[IndexOfMaxY+1]));
-	double interpolatedX = ((IndexOfMaxY + delta)  * samplingFrequency) / (samples-1);
+	float delta = 0.5 * ((vD[IndexOfMaxY-1] - vD[IndexOfMaxY+1]) / (vD[IndexOfMaxY-1] - (2.0 * vD[IndexOfMaxY]) + vD[IndexOfMaxY+1]));
+	float interpolatedX = ((IndexOfMaxY + delta)  * samplingFrequency) / (samples-1);
 	/* retuned value: interpolated frequency peak apex */
 	return(interpolatedX);
 }

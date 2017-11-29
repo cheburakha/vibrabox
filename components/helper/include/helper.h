@@ -25,12 +25,6 @@
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
 
-// Lightweight IP stack
-#include "lwip/err.h"
-#include "lwip/sockets.h"
-#include "lwip/sys.h"
-#include "lwip/dns.h"
-#include "lwip/netdb.h"
 
 #ifndef HELPER_H_
     #define HELPER_H_
@@ -50,6 +44,7 @@
 
 	// System
     #define MS_IN_US 1000 // milliseconds in microseconds
+	#define CONNECTED_BIT BIT0
 
 	// Helpful functions
     void delay_in_ms(int amount);

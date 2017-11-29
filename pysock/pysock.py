@@ -15,10 +15,10 @@ import matplotlib.pyplot as plt
 import matplotlib.colors as colors
 
 # x_array = np.linspace(-np.pi, np.pi, 256, endpoint=True)
-x_array = np.arange(0, 256, 2)
+x_array = np.arange(0, 1024, 2)
 # y_array = np.cos(x_array)
 # y_array = np.empty(32) * 0
-y_array = np.arange(-32768, 32768, 512)
+y_array = np.arange(-256, 256, 1)
 x_axis = x_array
 y_axis = y_array
 line1 = None
@@ -52,7 +52,8 @@ mqtt_host = 'localhost'
 mqtt_oblako = '5.9.57.162'
 mqtt_port = 1883
 mqtt_keepalive = 60
-mqtt_room = "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/mpu9255"
+mqtt_room = "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_1"
+# mqtt_room = "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_1"
 
 # # MQTT callbacks
 def on_connect(client, userdata, flags, rc):

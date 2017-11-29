@@ -15,7 +15,7 @@ struct tm timeinfo = { 0 };
 char strftime_buf[64];
 long long ticks_when_synced = 0;
 
-static const int SNTP_CONNECTED_BIT = BIT0;
+static bool timeIsSynced = false;
 
 long long whatTicksSinceStart() {
 	long long start_ticks = xTaskGetTickCount();
@@ -70,11 +70,12 @@ char* getDateByMask(/* char* mask */) {
 
 // Load current time from SNTP server when connected to wi-fi network
 void initTimeSystem(EventGroupHandle_t* wifi_events) {
-	int sntp_retry = 0;
+	if(timeIsSynced) return;
+
+	int sntp_attemp = 0;
 
 	// Wait to be connected to wi-fi
-	EventGroupHandle_t connect_event_group = wifi_events;
-	xEventGroupWaitBits(connect_event_group, SNTP_CONNECTED_BIT, false, true, portMAX_DELAY);
+	xEventGroupWaitBits(wifi_events, CONNECTED_BIT, false, true, portMAX_DELAY);
 
 	printf("Initializing SNTP..\n");
 	sntp_setoperatingmode(SNTP_OPMODE_POLL);
@@ -82,16 +83,17 @@ void initTimeSystem(EventGroupHandle_t* wifi_events) {
 	sntp_init();
 
 	// HACK: KOSTYL TM, not mine - wait for time to be set
-	while(timeinfo.tm_year < (2016 - 1900) && ++sntp_retry < SNTP_RETRY_COUNT) {
-		printf("Waiting for system time to be set... (%d/%d)\n", sntp_retry, SNTP_RETRY_COUNT);
+	while(timeinfo.tm_year < (2016 - 1900) && ++sntp_attemp < SNTP_RETRY_COUNT) {
+		printf("Waiting for system time to be set... (%d/%d)\n", sntp_attemp, SNTP_RETRY_COUNT);
 		
 		// Update global UNIX time, update global local time and assign to synced UNIX time
 		unixtime_synced = whatCurrentUnixTimeIs();
 		ticks_when_synced = whatTicksSinceStart();
 		
-		vTaskDelay(1500 / portTICK_RATE_MS);
+		vTaskDelay(1000 / portTICK_RATE_MS);
 	}
 	printf("Time gained! No TZ specified\n");
 	printf("Unix rawtime is: %ld\n", unixtime_now);
 	printf("Today is: %s\n", getDateByMask());
+	timeIsSynced = true;
 }

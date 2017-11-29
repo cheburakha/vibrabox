@@ -7,10 +7,6 @@
 #include "mqtt_msg.h"
 #include "ringbuf.h"
 
-#if defined(CONFIG_MQTT_SECURITY_ON)
-#include "openssl/ssl.h"
-#endif
-
 typedef struct mqtt_client mqtt_client;
 typedef struct mqtt_event_data_t mqtt_event_data_t;
 
@@ -97,11 +93,6 @@ typedef struct mqtt_state_t
 
 typedef struct mqtt_client {
   int socket;
-
-#if defined(CONFIG_MQTT_SECURITY_ON)  // ENABLE MQTT OVER SSL
-  SSL_CTX *ctx;
-  SSL *ssl;
-#endif
 
   mqtt_settings *settings;
   mqtt_state_t  mqtt_state;

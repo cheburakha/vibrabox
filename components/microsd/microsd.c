@@ -5,12 +5,12 @@
 #include <errno.h>
 
 #include "esp_vfs_fat.h"
-#include "driver/sdmmc_host.h"
 #include "driver/sdspi_host.h"
 #include "sdmmc_cmd.h"
 
 #include "microsd.h"
 
+#define sdliblog(format, ... ) if(SD_LOGGING) printf( "[SD] " format "\n", ##__VA_ARGS__)
 
 static sdmmc_card_t* card;
 static bool card_mounted = false;

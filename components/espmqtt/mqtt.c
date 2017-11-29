@@ -21,6 +21,8 @@ static TaskHandle_t xMqttSendingTask = NULL;
 
 static bool terminate_mqtt = false;
 
+static bool mqtt_is_active = false;
+
 static int resolve_dns(const char *host, struct sockaddr_in *ip) {
     struct hostent *he;
     struct in_addr **addr_list;
@@ -32,8 +34,7 @@ static int resolve_dns(const char *host, struct sockaddr_in *ip) {
     memcpy(&ip->sin_addr, addr_list[0], sizeof(ip->sin_addr));
     return 1;
 }
-static void mqtt_queue(mqtt_client *client)
-{
+static void mqtt_queue(mqtt_client *client) {
     int msg_len;
     while (rb_available(&client->send_rb) < client->mqtt_state.outbound_message->length) {
         xQueueReceive(client->xSendingQueue, &msg_len, 1000 / portTICK_RATE_MS);
@@ -45,103 +46,54 @@ static void mqtt_queue(mqtt_client *client)
     xQueueSend(client->xSendingQueue, &client->mqtt_state.outbound_message->length, 0);
 }
 
-static bool client_connect(mqtt_client *client)
-{
+static bool client_connect(mqtt_client *client) {
     struct sockaddr_in remote_ip;
 
-    while (1) {
+    const TickType_t awaitfor = (2000 / portTICK_RATE_MS);
 
+    while (true) {
+        // initialize memory with zeros since "remote_ip" pointer with "sizeof(struct sockaddr_in)" length
         bzero(&remote_ip, sizeof(struct sockaddr_in));
         remote_ip.sin_family = AF_INET;
         remote_ip.sin_port = htons(client->settings->port);
 
-
-        //if host is not ip address, resolve it
+        // If host is not ip address then resolve it
         if (inet_aton( client->settings->host, &(remote_ip.sin_addr)) == 0) {
             mqtt_info("Resolve dns for domain: %s", client->settings->host);
 
             if (!resolve_dns(client->settings->host, &remote_ip)) {
-                vTaskDelay(1000 / portTICK_RATE_MS);
+                mqtt_info("Cannot resolve DNS!");
+                vTaskDelay(awaitfor);
                 continue;
             }
         }
 
-
-#if defined(CONFIG_MQTT_SECURITY_ON)  // ENABLE MQTT OVER SSL
-        client->ctx = NULL;
-        client->ssl = NULL;
-
-        client->ctx = SSL_CTX_new(TLSv1_2_client_method());
-        if (!client->ctx) {
-            mqtt_error("Failed to create SSL CTX");
-            goto failed1;
-        }
-#endif
-
         client->socket = socket(PF_INET, SOCK_STREAM, 0);
+
         if (client->socket == -1) {
-            mqtt_error("Failed to create socket");
-            goto failed2;
+            mqtt_error("Failed to create socket, code '%d'!", client->socket);
+            close(client->socket);
+            client->socket = -1;
+            vTaskDelay(awaitfor);
+            continue;
         }
-
-
 
         mqtt_info("Connecting to server %s:%d,%d",
                   inet_ntoa((remote_ip.sin_addr)),
                   client->settings->port,
                   remote_ip.sin_port);
 
-
         if (connect(client->socket, (struct sockaddr *)(&remote_ip), sizeof(struct sockaddr)) != 00) {
             mqtt_error("Connect failed");
-            goto failed3;
+            
+            close(client->socket);
+            client->socket = -1;
+            vTaskDelay(awaitfor);
+            continue;
         }
 
-#if defined(CONFIG_MQTT_SECURITY_ON)  // ENABLE MQTT OVER SSL
-        mqtt_info("Creating SSL object...");
-        client->ssl = SSL_new(client->ctx);
-        if (!client->ssl) {
-            mqtt_error("Unable to creat new SSL");
-            goto failed3;
-        }
-
-        if (!SSL_set_fd(client->ssl, client->socket)) {
-            mqtt_error("SSL set_fd failed");
-            goto failed3;
-        }
-
-        mqtt_info("Start SSL connect..");
-        if (!SSL_connect(client->ssl)) {
-            mqtt_error("SSL Connect FAILED");
-            goto failed4;
-        }
-#endif
         mqtt_info("Connected!");
-
         return true;
-
-        //failed5:
-        //   SSL_shutdown(client->ssl);
-
-#if defined(CONFIG_MQTT_SECURITY_ON)
-        failed4:
-          SSL_free(client->ssl);
-          client->ssl = NULL;
-#endif
-
-        failed3:
-          close(client->socket);
-          client->socket = -1;
-
-        failed2:
-#if defined(CONFIG_MQTT_SECURITY_ON)
-          SSL_CTX_free(client->ctx);
-
-        failed1:
-          client->ctx = NULL;
-#endif
-         vTaskDelay(1000 / portTICK_RATE_MS);
-
      }
 }
 
@@ -152,27 +104,10 @@ void closeclient(mqtt_client *client)
 {
     mqtt_info("Closing client socket");
 
-    if (client->socket != -1)
-	{
+    if (client->socket != -1) {
 	  close(client->socket);
 	  client->socket = -1;
 	}
-
-#if defined(CONFIG_MQTT_SECURITY_ON)
-	if (client->ssl != NULL)
-	{
-	  SSL_shutdown(client->ssl);
-
-	  SSL_free(client->ssl);
-	  client->ssl = NULL;
-	}
-
-	if (client->ctx != NULL)
-	{
-	  SSL_CTX_free(client->ctx);
-	  client->ctx = NULL;
-	}
-#endif
 
 }
 
@@ -190,11 +125,7 @@ int mqtt_read(mqtt_client *client, void *buffer, int len, int timeout_ms)
         setsockopt(client->socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
 
-#if defined(CONFIG_MQTT_SECURITY_ON)
-    result = SSL_read(client->ssl, buffer, len);
-#else
     result = read(client->socket, buffer, len);
-#endif
 
     if (timeout_ms > 0) {
         tv.tv_sec = 0;
@@ -219,11 +150,7 @@ int mqtt_write(mqtt_client *client, const void *buffer, int len, int timeout_ms)
         setsockopt(client->socket, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     }
 
-#if defined(CONFIG_MQTT_SECURITY_ON)
-    result = SSL_write(client->ssl, buffer, len);
-#else
     result = write(client->socket, buffer, len);
-#endif
 
     if (timeout_ms > 0) {
         tv.tv_sec = 0;
@@ -239,8 +166,7 @@ int mqtt_write(mqtt_client *client, const void *buffer, int len, int timeout_ms)
  * input - client
  * return 1: success, 0: fail
  */
-static bool mqtt_connect(mqtt_client *client)
-{
+static bool mqtt_connect(mqtt_client *client) {
     int write_len, read_len, connect_rsp_code;
 
 
@@ -300,15 +226,15 @@ static bool mqtt_connect(mqtt_client *client)
     return false;
 }
 
-void mqtt_sending_task(void *pvParameters)
-{
+void mqtt_sending_task(void *pvParameters) {
     mqtt_client *client = (mqtt_client *)pvParameters;
     uint32_t msg_len;
     int send_len;
-    bool connected = true;
     mqtt_info("mqtt_sending_task");
 
-    while (connected) {
+    mqtt_is_active  = true;
+
+    while (mqtt_is_active) {
         if (xQueueReceive(client->xSendingQueue, &msg_len, 1000 / portTICK_RATE_MS)) {
             //queue available
             while (msg_len > 0) {
@@ -323,7 +249,7 @@ void mqtt_sending_task(void *pvParameters)
                 send_len = client->settings->write_cb(client, client->mqtt_state.out_buffer, send_len, 5 * 1000);
                 if(send_len <= 0) {
                     mqtt_info("Write error: %d", errno);
-                    connected = false;
+                    mqtt_is_active = false;
                     break;
                 }
 
@@ -347,7 +273,7 @@ void mqtt_sending_task(void *pvParameters)
                       client->mqtt_state.outbound_message->length, 0);
                 if(send_len <= 0) {
 					mqtt_info("Write error: %d", errno);
-                    connected = false;
+                    mqtt_is_active = false;
 					break;
 				}
             }
@@ -398,14 +324,13 @@ void deliver_publish(mqtt_client *client, uint8_t *message, int length)
     } while (1);
 
 }
-void mqtt_start_receive_schedule(mqtt_client *client)
-{
+void mqtt_start_receive_schedule(mqtt_client *client) {
     int read_len;
     uint8_t msg_type;
     uint8_t msg_qos;
     uint16_t msg_id;
 
-    while (1) {
+    while (true) {
 
     	if (terminate_mqtt) break;
     	if (xMqttSendingTask == NULL) break;
@@ -503,13 +428,12 @@ void mqtt_destroy(mqtt_client *client)
     mqtt_info("Client destroyed");
 }
 
-void mqtt_task(void *pvParameters)
-{
+void mqtt_task(void *pvParameters) {
     mqtt_info("Starting mqtt task");
 
     mqtt_client *client = (mqtt_client *)pvParameters;
 
-    while (1) {
+    while (true) {
     	if (terminate_mqtt) break;
 
         client->settings->connect_cb(client);
@@ -529,7 +453,7 @@ void mqtt_task(void *pvParameters)
 			}
         }
         mqtt_info("Connected to MQTT broker, create sending thread before call connected callback");
-        xTaskCreate(&mqtt_sending_task, "mqtt_sending_task", 2048, client, CONFIG_MQTT_PRIORITY + 1, &xMqttSendingTask);
+        xTaskCreate(&mqtt_sending_task, "mqtt_sending_task", CONFIG_MQTT_SENDING_TASK_STACK_SIZE, client, CONFIG_MQTT_PRIORITY + 1, &xMqttSendingTask);
         if (client->settings->connected_cb) {
             client->settings->connected_cb(client, NULL);
         }
@@ -549,7 +473,6 @@ void mqtt_task(void *pvParameters)
 			break;
 		}
         vTaskDelay(1000 / portTICK_RATE_MS);
-
     }
 
     mqtt_destroy(client);
@@ -557,15 +480,12 @@ void mqtt_task(void *pvParameters)
     vTaskDelete(NULL);
 }
 
-mqtt_client *mqtt_start(mqtt_settings *settings)
-{
+mqtt_client* mqtt_start(mqtt_settings *settings) {
 	terminate_mqtt = false;
 
-    int stackSize = 2048;
-
+    if (xMqttTask != NULL) return NULL;
+    
     uint8_t *rb_buf;
-    if (xMqttTask != NULL)
-        return NULL;
     mqtt_client *client = malloc(sizeof(mqtt_client));
 
     if (client == NULL) {
@@ -610,12 +530,6 @@ mqtt_client *mqtt_start(mqtt_settings *settings)
     if (!client->settings->write_cb)
         client->settings->write_cb = mqtt_write;
 
-#if defined(CONFIG_MQTT_SECURITY_ON)  // ENABLE MQTT OVER SSL
-    client->ctx = NULL;
-    client->ssl = NULL;
-    stackSize = 10240; // Need more stack to handle SSL handshake
-#endif
-
     /* Create a queue capable of containing 64 unsigned long values. */
     client->xSendingQueue = xQueueCreate(64, sizeof( uint32_t ));
     rb_buf = (uint8_t*) malloc(CONFIG_MQTT_QUEUE_BUFFER_SIZE_WORD * 4);
@@ -631,7 +545,7 @@ mqtt_client *mqtt_start(mqtt_settings *settings)
                   client->mqtt_state.out_buffer,
                   client->mqtt_state.out_buffer_length);
 
-    xTaskCreate(&mqtt_task, "mqtt_task", stackSize, client, CONFIG_MQTT_PRIORITY, &xMqttTask);
+    xTaskCreate(&mqtt_task, "mqtt_task", CONFIG_MQTT_TASK_STACK_SIZE, client, CONFIG_MQTT_PRIORITY, &xMqttTask);
     return client;
 }
 
@@ -645,8 +559,7 @@ void mqtt_subscribe(mqtt_client *client, const char *topic, uint8_t qos)
 }
 
 
-void mqtt_unsubscribe(mqtt_client *client, const char *topic)
-{
+void mqtt_unsubscribe(mqtt_client *client, const char *topic) {
 	client->mqtt_state.outbound_message = mqtt_msg_unsubscribe(&client->mqtt_state.mqtt_connection,
 	                                          topic,
 	                                          &client->mqtt_state.pending_msg_id);
@@ -654,8 +567,7 @@ void mqtt_unsubscribe(mqtt_client *client, const char *topic)
 	mqtt_queue(client);
 }
 
-void mqtt_publish(mqtt_client* client, const char *topic, const char *data, int len, int qos, int retain)
-{
+void mqtt_publish(mqtt_client* client, const char *topic, const char *data, int len, int qos, int retain) {
 
     client->mqtt_state.outbound_message = mqtt_msg_publish(&client->mqtt_state.mqtt_connection,
                                           topic, data, len,
@@ -668,7 +580,6 @@ void mqtt_publish(mqtt_client* client, const char *topic, const char *data, int 
               client->send_rb.size);
 }
 
-void mqtt_stop()
-{
+void mqtt_stop() {
 	terminate_mqtt = true;
 }

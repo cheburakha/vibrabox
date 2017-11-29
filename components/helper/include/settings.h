@@ -8,7 +8,7 @@
 	#define CONFIG_WIFI_PASSWORD "k034782k"
 	
 	#define SNTP_HOST "pool.ntp.org"
-	#define SNTP_RETRY_COUNT 10
+	#define SNTP_RETRY_COUNT 20
 
 	// Sending settings
 	#define USE_MQTT true

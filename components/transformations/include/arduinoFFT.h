@@ -15,12 +15,12 @@
 	#define FFT_WIN_TYP_WELCH 0x06 		/* welch */
 
 	/* Functions */
-	void arduinoFFT_ComplexToMagnitude(double *vReal, double *vImag, uint16_t samples);
-	void arduinoFFT_Compute(double *vReal, double *vImag, uint16_t samples, uint8_t dir);
-	void arduinoFFT_PoweredCompute(double *vReal, double *vImag, uint16_t samples, uint8_t power, uint8_t dir);
-	double arduinoFFT_MajorPeak(double *vD, uint16_t samples, double samplingFrequency);
+	void arduinoFFT_ComplexToMagnitude(float *vReal, float *vImag, uint16_t samples);
+	void arduinoFFT_Compute(float *vReal, float *vImag, uint16_t samples, uint8_t dir);
+	void arduinoFFT_PoweredCompute(float *vReal, float *vImag, uint16_t samples, uint8_t power, uint8_t dir);
+	float arduinoFFT_MajorPeak(float *vD, uint16_t samples, float samplingFrequency);
 	uint8_t arduinoFFT_Revision(void);
-	void arduinoFFT_Windowing(double *vData, uint16_t samples, uint8_t windowType, uint8_t dir);
+	void arduinoFFT_Windowing(float *vData, uint16_t samples, uint8_t windowType, uint8_t dir);
 
 	uint8_t arduinoFFT_Exponent(uint16_t value);
 #endif
