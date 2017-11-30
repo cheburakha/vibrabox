@@ -22,6 +22,9 @@ typedef struct {
 	// Connection handlers
 	EventGroupHandle_t wifi_event_group;	// Wi-Fi stack handling
 
+	//MicroSD presence
+	bool microsd_installed;
+
 	// Attached sensors
 	MPU_DEVICE_STRUCT MPUs[3];
 } VIBRABOX_STRUCT;
@@ -31,19 +34,19 @@ typedef struct {
 	// FreeRTOS ticks since whole device started, one tick is 1ms (configured in make SDK)
 	long double stamp_start;	// 10 bytes
 	long double stamp_end;		// 10 bytes
-	float acc_buf_x[1000];		// 1000 * 4 bytes
-} MEASURE_STRUCT;	// ~ 4020+ bytes
+	float accelerobuf[2][1000];	// 2 * 1000 * 4 bytes
+} MEASURE_STRUCT;	// ~ 8020+ bytes
 
 // Formed message which string is meant to be sent via MQTT
 typedef struct {
 	// Raw acceleration data and timestamps that being received from sensor's task
-	MEASURE_STRUCT mpu_measures;// ~ 4020+ bytes
+	MEASURE_STRUCT mpu_measures;// ~ 8020+ bytes
 
 	// Input vector that receive computed results from FFT
-	float vReal[1024];			// 1024 * 8 bytes
-	float vImag[1024];			// 1024 * 8 bytes
+	float vReal[1024];			// 1024 * 4 bytes
+	float vImag[1024];			// 1024 * 4 bytes
 
-	float vRealMean;			// 8 bytes
+	float vRealMean;			// 4 bytes
 
 	// String that contains full mqtt room path for current sensor
 	char room_path[250];		// 250 * 1 bytes
@@ -51,7 +54,7 @@ typedef struct {
 	// String that is being passed to mqtt sender
 	char msg_string[5000];		// 5000 * 1 bytes
 
-} MESSAGE_STRUCT;	// ~ 21162+ bytes
+} MESSAGE_STRUCT;	// ~ 21466+ bytes
 
 
 // FFT frequency setting and buffer variables
@@ -86,16 +89,16 @@ static VIBRABOX_STRUCT BOX;
 // }
 
 
-static void form_FFT(MESSAGE_STRUCT* message) {
+static void form_FFT(MESSAGE_STRUCT* message, int mpu_number) {
 	// Fill the real array by measurements from accelerations
 	for (int iter = 0; iter < MEASUREMENT_FREQ; iter++) {
 		// HACK - take only x dimension on that development stage
-		message->vReal[iter] = message->mpu_measures.acc_buf_x[iter];
+		message->vReal[iter] = message->mpu_measures.accelerobuf[mpu_number][iter];
 		message->vImag[iter] = 0.0; // Imaginary part must be zeroed in case of looping to avoid wrong calculations and overflows
 	}
 	// HACK: fill the rest 24 values equaled to last measured
 	for(int iter = MEASUREMENT_FREQ; iter < SAMPLES_COUNT; iter++) {
-		message->vReal[iter] = message->mpu_measures.acc_buf_x[MEASUREMENT_FREQ-1];
+		message->vReal[iter] = message->mpu_measures.accelerobuf[mpu_number][MEASUREMENT_FREQ-1];
 		message->vImag[iter] = 0.0;
 	}
 	// printf("Weighed data:\n");
@@ -124,9 +127,6 @@ static void form_mean_FFT(MESSAGE_STRUCT* message) {
 
 // Init SD and if success - then make files dancing
 static void start_SD_casablanca(MESSAGE_STRUCT* message) {
-	// if( sd_init() ) {
-	// 	// Final file path _INSIDE SDCARD LIB_ will be as exampled: "/sdcard/sensor1/20171212.txt"
-	// 	// There it will be as sensor1/20171212.txt
 	// 	char dated_filename[40];
 	// 	snprintf(dated_filename, sizeof(dated_filename), "%s/%s.txt", directory, getDateByMask());
 	// 	// SD directory and file detection 
@@ -168,16 +168,13 @@ static void start_SD_casablanca(MESSAGE_STRUCT* message) {
 	// 		sd_file_close(created_file);
 	// 		sd_rewrite_binary_example(dated_filename);
 	// 	}
-	// 	// Uninit the SD card
-	// 	sd_uninit();
-	// }
 	// if( sd_is_card_mounted() ) {}
 }
 
 // Generate according to serial number MQTT room path for messages delivering
-static void message_form_path(MESSAGE_STRUCT* message) {
+static void message_form_path(MESSAGE_STRUCT* message, int mpu_number) {
 	message->room_path[0] = 0;
-	snprintf(message->room_path, sizeof(message->room_path), "%s%s/sensors/%s", MQTT_ROOM_PREFIX, BOX.SN, BOX.MPUs[0].name);
+	snprintf(message->room_path, sizeof(message->room_path), "%s%s/sensors/%s", MQTT_ROOM_PREFIX, BOX.SN, BOX.MPUs[mpu_number].name);
 }
 
 // Append system info, magnitudes from FFT and timestamps into a single JSON message
@@ -224,7 +221,7 @@ void kiloTask(void *pvParam) {
 
 		// Gain timestamps and measure data
 		mpu_data.stamp_start = whatCurrentMilliTimeIs();
-		mpu_read_data( BOX.MPUs, mpu_data.acc_buf_x);	// form 1kHz x 1sec of triple-axis acceleration data
+		mpu_read_data( BOX.MPUs, mpu_data.accelerobuf[0], mpu_data.accelerobuf[1]);	// form 1kHz x 1sec of triple-axis acceleration data
 		mpu_data.stamp_end = whatCurrentMilliTimeIs();
 
 		if(!xQueueSend(BOX.qh, &mpu_data, 1000)) {
@@ -242,26 +239,41 @@ void fftTask(void* pvParam) {
 
 	MESSAGE_STRUCT ongoing_message;
 
-	// Create the corresponding MQTT room for device 
-	message_form_path(&ongoing_message);
-
 	while(true) {
 		if(!xQueueReceive(BOX.qh, &ongoing_message.mpu_measures, 5000)) {
 			puts("Failed to receive item within 5000 ms");
 		}
 		else {
-			form_FFT(&ongoing_message);
-			form_mean_FFT(&ongoing_message);
-
-			start_SD_casablanca(&ongoing_message);
-
-			message_form(&ongoing_message);
-
-			printf("Message is ready, time_end is: %LF\n", ongoing_message.mpu_measures.stamp_end);
 			printf("[SYSTEM] Free memory: %d bytes\n", esp_get_free_heap_size());
 
-			printf("MQTT publishing to room '%s'...\n", ongoing_message.room_path);
-			mqtt_publish(client, ongoing_message.room_path, ongoing_message.msg_string, strlen(ongoing_message.msg_string), 0, 0);
+			// start_SD_casablanca(&ongoing_message);
+
+			if(BOX.MPUs[0].ready) {
+				form_FFT(&ongoing_message, 0);
+				form_mean_FFT(&ongoing_message);
+				message_form(&ongoing_message);
+				printf("Message for 'MPU0' is ready, time_end is: %LF\n", ongoing_message.mpu_measures.stamp_end);
+			
+				// Create the corresponding MQTT room for device 
+				message_form_path(&ongoing_message, 0);
+
+				printf("MQTT publishing to room '%s'...\n", ongoing_message.room_path);
+				mqtt_publish(client, ongoing_message.room_path, ongoing_message.msg_string, strlen(ongoing_message.msg_string), 0, 0);
+			}
+
+			if(BOX.MPUs[1].ready) {
+				form_FFT(&ongoing_message, 1);
+				form_mean_FFT(&ongoing_message);
+				message_form(&ongoing_message);
+				printf("Message for 'MPU1' is ready, time_end is: %LF\n", ongoing_message.mpu_measures.stamp_end);
+
+				// Create the corresponding MQTT room for device 
+				message_form_path(&ongoing_message, 1);
+
+				printf("MQTT publishing to room '%s'...\n", ongoing_message.room_path);
+				mqtt_publish(client, ongoing_message.room_path, ongoing_message.msg_string, strlen(ongoing_message.msg_string), 0, 0);
+			}
+
 		}
 	}
 	BOX.xFFTTask = NULL;
@@ -279,19 +291,20 @@ void connected_cb(void *self, void *params) {
 	// BOX.xReturnedSensorTask = xTaskCreatePinnedToCore(kiloTask, "kiloTask", 8 * 1024, client, 5, &xSensorTask, 1);
 	printf("Connected to MQTT broker - starting tasks\n");
 	// Sensor task starts and should not be re-created if disconnects
-	if(BOX.xSensorTask == NULL) BOX.xReturnedSensorTask = xTaskCreate(kiloTask, "kiloTask", 8 * 1024, NULL, 6, &(BOX.xSensorTask) );
+	if(BOX.xSensorTask == NULL) BOX.xReturnedSensorTask = xTaskCreate(kiloTask, "kiloTask", 16 * 1024, NULL, 7, &(BOX.xSensorTask) );
 	if(BOX.xFFTTask == NULL) {
-		BOX.xReturnedFFTTask = xTaskCreate(fftTask, "fftTask", 32 * 1024, client, 4, &(BOX.xFFTTask) );
+		BOX.xReturnedFFTTask = xTaskCreate(fftTask, "fftTask", 32 * 1024, client, 5, &(BOX.xFFTTask) );
+		printf("[APP] Resuming FTT/send task ...\n");
 	} else {
 		vTaskResume(BOX.xFFTTask);
-		printf("Resuming FTT/send task..\n");
+		printf("[APP] Resuming FTT/send task ...\n");
 	}
 }
 void disconnect_cb(void *self, void *params) {
 	printf("Disconnecting..\n");
 	if(BOX.xFFTTask != NULL) {
 		vTaskSuspend(BOX.xFFTTask);
-		printf("Pausing FFT/send task..\n");
+		printf("[APP] Pausing FFT/send task ...\n");
 	}
 }
 // void subscribe_cb(void *self, void *params) {
@@ -454,22 +467,37 @@ static void initSystem() {
 	// Init FreeRTOS variables
 	BOX.xSensorTask = NULL;
 	BOX.xFFTTask = NULL;
-	BOX.qh = xQueueCreate(5, sizeof(MEASURE_STRUCT));;
+	// Create queue with 1 almost always free place for buffering (while CPU is being overheaded)
+	BOX.qh = xQueueCreate(2, sizeof(MEASURE_STRUCT));
 
 	// Pass unique ID to MQTT settings
 	mqtt_client_settings.client_id[0] = 0;
 	strcpy(mqtt_client_settings.client_id, BOX.SN);
 
 	// Start SPI buses and sensors accordingly
-	// Start HSPI bus - MOSI is 17, MISO is 5, SCLK is 16
-	spi_init(HSPI_HOST, GPIO_NUM_17, GPIO_NUM_5, GPIO_NUM_16);
-	// Init second sensor, CS pin is 23
-	BOX.MPUs[0] = mpu_init(HSPI_HOST, GPIO_NUM_23);
-
 	// Start VSPI bus - MOSI is 21, MISO is 22, SCLK is 18
 	spi_init(VSPI_HOST, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_18);
 	// Init first sensor, CS pin is 19
-	BOX.MPUs[1] = mpu_init(VSPI_HOST, GPIO_NUM_19);
+	BOX.MPUs[0] = mpu_init(VSPI_HOST, GPIO_NUM_19);
+	
+	// USE HSPI ONLY IF SD IS NOT BEING USED!
+	// Start HSPI bus - MOSI is 17, MISO is 5, SCLK is 16
+	// spi_init(HSPI_HOST, GPIO_NUM_17, GPIO_NUM_5, GPIO_NUM_16);
+	// Init second sensor, CS pin is 23
+	BOX.MPUs[1] = mpu_init(VSPI_HOST, GPIO_NUM_23);
+
+	// MICROSD LIB USES HSPI
+	BOX.microsd_installed = sd_init();
+	if( BOX.microsd_installed ) {
+		printf("[SYSTEM] SD card is installed\n");
+		// Final file path _INSIDE SDCARD LIB_ will be as exampled: "/sdcard/sensor1/20171212.txt"
+		// There it will be as sensor1/20171212.txt
+
+		// Uninit the SD card
+		sd_uninit();
+	} else {
+		printf("[SYSTEM] SD card not found!\n");
+	}
 	
 	printf("[SYSTEM] Free memory: %d bytes\n", esp_get_free_heap_size());
 }

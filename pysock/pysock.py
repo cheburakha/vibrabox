@@ -18,9 +18,11 @@ import matplotlib.colors as colors
 x_array = np.arange(0, 1024, 2)
 # y_array = np.cos(x_array)
 # y_array = np.empty(32) * 0
-y_array = np.arange(-256, 256, 1)
+y1_array = np.arange(-256, 256, 1)
+y2_array = np.arange(-256, 256, 1)
 x_axis = x_array
-y_axis = y_array
+y1_axis = y1_array
+y2_axis = y2_array
 line1 = None
 
 
@@ -35,11 +37,15 @@ SOCK_MTU  = 1500
 # MATPLOTLIB INIT
 def init_plot():
     # <matplot configuration
-    global line1
+    global line1, line2
     fig = plt.figure(figsize=(7, 7))
-    fig.patch.set_facecolor('grey')
+    fig.patch.set_facecolor('white')
     plt.ion()  # set plot to animated
-    line1, = plt.plot(x_axis, y_axis)
+    
+    line1, = plt.plot(x_axis, y1_axis)
+
+    line2, = plt.plot(x_axis, y2_axis)
+
     plt.draw()
     plt.pause(0.1)
 
@@ -47,13 +53,23 @@ def init_plot():
 # # MQTT PART
 import paho.mqtt.client as paho
 
+box1_sensors_topics = [
+    "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_0",
+    "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_1",
+]
+
+box2_sensors_topics = [
+    "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_0",
+    "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_1",
+]
+
 mqtt_id = 'server_receiver' # id must be unique, if not present - then generated on server
 mqtt_host = 'localhost'
 mqtt_oblako = '5.9.57.162'
 mqtt_port = 1883
 mqtt_keepalive = 60
-mqtt_room = "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_1"
-# mqtt_room = "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_1"
+mqtt_common_room = "/neuroautomatica/#"
+# mqtt_common_room = "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_1"
 
 # # MQTT callbacks
 def on_connect(client, userdata, flags, rc):
@@ -67,8 +83,8 @@ def on_publish(client, userdata, mid):
 
 # The callback for when a PUBLISH message is received from the server.
 def on_message(client, userdata, msg):
-    global y_array
-    global line1
+    global y1_array, y2_array
+    global line1, line2
 
     # fft = extract_fft_array(data)
     output_array = []
@@ -80,11 +96,21 @@ def on_message(client, userdata, msg):
         json_string = None
 
         if output_array : # or if len(output_array)
-            print 'got data ready:\n' + str(data)
+            print 'got data ready in %s:\n' % msg.topic + str(data)
             nex_y = np.array(output_array)
-            y_array = np.concatenate((y_array, nex_y), axis=0)[nex_y.shape[0]:]
-            # print(line1, y_array)
-            line1.set_ydata(y_array)
+
+
+            if msg.topic == box1_sensors_topics[0]:
+                y1_array = np.concatenate((y1_array, nex_y), axis=0)[nex_y.shape[0]:]
+                # print(line1, y1_array)
+                line1.set_ydata(y1_array)
+
+            if msg.topic == box1_sensors_topics[1]:
+                y2_array = np.concatenate((y2_array, nex_y), axis=0)[nex_y.shape[0]:]
+                # print(line1, y1_array)
+                line2.set_ydata(y2_array)
+
+
             plt.draw()
             plt.pause(0.1)
 
@@ -182,7 +208,7 @@ def main():
     mqtt_client.on_disconnect = on_disconnect
     # Attempt connecting to the broker
     mqtt_client.connect(host = mqtt_oblako, port = mqtt_port, keepalive = mqtt_keepalive)
-    mqtt_client.subscribe(mqtt_room, 0)
+    mqtt_client.subscribe(mqtt_common_room, 0)
 
     # Init matplotlib and draw graphics
     init_plot()

@@ -108,6 +108,6 @@
 	esp_err_t mpu_uninit(MPU_DEVICE_STRUCT* mpu);
 	
 	// Returns pointer to struct of acceleration's x/y/z
-	void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array);
+	void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1, float* dest_array_2);
 
 #endif

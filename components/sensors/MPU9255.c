@@ -8,7 +8,7 @@
 #include "MPU9255.h"
 
 #define SENSOR_LOGGING true
-#define SPI_BUS_SPEED 10*1000*1000 // 10 MHz
+#define SPI_BUS_SPEED 20*1000*1000 // 20 MHz
 #define ACC_SAMPLE_RATE 1000
 
 #define senslog(format, ... ) if(SENSOR_LOGGING) printf( "[SENSOR] " format "\n", ##__VA_ARGS__)
@@ -133,8 +133,23 @@ static esp_err_t mpu_calibrate(spi_device_handle_t spi_device) {
     return ESP_OK;
 }
 
+// Remove device from bus
+esp_err_t mpu_free(MPU_DEVICE_STRUCT* mpu) {
+    esp_err_t ret;
+
+    ret = spi_bus_remove_device(mpu->spi_device);
+    assert(ret == ESP_OK);
+    if(ret == ESP_OK) senslog("MPU9255 deleted from bus");
+    mpu->ready = false;
+    mpu->found = false;
+
+    return ret;
+}
+
 MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
     MPU_DEVICE_STRUCT new_mpu;
+
+    senslog("Adding MPU by '%d' CS pin ...", cs_pin);
 
     new_mpu.found = false;
     new_mpu.ready = false;
@@ -149,7 +164,7 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
     new_mpu.devcfg.clock_speed_hz = SPI_BUS_SPEED;
     new_mpu.devcfg.spics_io_num = cs_pin;
     new_mpu.devcfg.flags = 0;
-    new_mpu.devcfg.queue_size = 7;
+    new_mpu.devcfg.queue_size = 1;
     new_mpu.devcfg.pre_cb = 0;
     new_mpu.devcfg.post_cb = 0;
 
@@ -160,8 +175,6 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
     
     if(ret != ESP_OK) {
         senslog("Cannot add mpu to bus, code is '%d'!", ret);
-        new_mpu.found = false;
-        new_mpu.ready = false;
         return new_mpu;
     }
 
@@ -188,8 +201,8 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
     
     if (who_am_i != MPU9250 && who_am_i != MPU9255) {
         senslog("Cannot find MPU on 'bus_%d/cspin_%d', code is '%d'!", spi_bus, cs_pin, ret);
-        new_mpu.found = false;
-        new_mpu.ready = false;
+        senslog("Releasing MPU on pin '%d' ... ", cs_pin);
+        mpu_free(&new_mpu);
         return new_mpu;
     } else {
         new_mpu.version = who_am_i;
@@ -197,15 +210,16 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
         senslog("MPU is present: '%x'!", new_mpu.version);
 
         // Append name for device
+        new_mpu.name[0] = 0;
         switch (cs_pin) {
+            case GPIO_NUM_19:
+                strcat(new_mpu.name, "mpu9255_0");
+                break;
             case GPIO_NUM_23:
                 strcat(new_mpu.name, "mpu9255_1");
                 break;
-            case GPIO_NUM_19:
-                strcat(new_mpu.name, "mpu9255_2");
-                break;
             default:
-                strcat(new_mpu.name, "mpu9255_0");
+                strcat(new_mpu.name, "mpu9255_x");
                 break;
         }
     }
@@ -222,20 +236,8 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
     return new_mpu;
 }
 
-// Remove device from bus
-esp_err_t mpu_uninit(MPU_DEVICE_STRUCT* mpu) {
-    esp_err_t ret;
 
-    ret = spi_bus_remove_device(mpu->spi_device);
-    assert(ret == ESP_OK);
-    if(ret == ESP_OK) senslog("MPU9255 deleted from bus");
-    mpu->ready = false;
-    mpu->found = false;
-
-    return ret;
-}
-
-void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1) {
+void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1, float* dest_array_2) {
     static const uint8_t tx_data[14] = {0x00};
     static uint8_t rx_data[14];
 
@@ -250,14 +252,25 @@ void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1) {
     t.rxlength = 14 * 8;
     t.user = 0;
 
+    t.tx_buffer = tx_data;
+    
+    bool available_sensors[3];
+    
+    available_sensors[0] = (MPUs[0].found && MPUs[0].ready);
+    if(!available_sensors[0]) senslog("MPU '0' is not available!");
+    
+    available_sensors[1] = (MPUs[1].found && MPUs[1].ready);
+    if(!available_sensors[1]) senslog("MPU '1' is not available!");
+
     for(int iter = 0; iter < 1000; iter++) {
-        t.tx_buffer = tx_data;
-        t.rx_buffer = rx_data;
 
         // reading:
         // 75 us not 32b aligned, non DMA capable mem
         // 69 us 32b aligned, DMA capable mem
-        if(MPUs[0].found && MPUs[0].ready) {
+        if(available_sensors[0]) {
+            memset(rx_data, 0, sizeof rx_data);
+            t.rx_buffer = rx_data;
+
             ESP_ERROR_CHECK( spi_device_transmit(MPUs[0].spi_device, &t) );
 
             // raw_accel.x = (rx_data[2] << 8) | rx_data[3];
@@ -269,28 +282,19 @@ void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1) {
             // mpu->spi_device.acc_milligs[iter].x = (float) (raw_accel.x) * (2.0/32768.0);
             // mpu->spi_device.acc_milligs[iter].y = (float) (raw_accel.y) * (2.0/32768.0);
             // mpu->spi_device.acc_milligs[iter].z = (float) (raw_accel.z) * (2.0/32768.0);
-            dest_array_1[iter] = ( (rx_data[2] << 8) | rx_data[3] ) / 16384.0;
+            dest_array_1[iter] = (float) ( (rx_data[2] << 8) | rx_data[3] ) / 16384.0;
         } else {
             dest_array_1[iter] = 0;
-            senslog("MPU '0' is not available!");
         }
 
-        if(MPUs[1].found && MPUs[1].ready) {
-            ESP_ERROR_CHECK( spi_device_transmit(MPUs[1].spi_device, &t) );
+        if(available_sensors[1]) {
+            memset(rx_data, 0, sizeof rx_data);
+            t.rx_buffer = rx_data;
 
-            // raw_accel.x = (rx_data[2] << 8) | rx_data[3];
-            // raw_accel.y = (rx_data[0] << 8) | rx_data[1];
-            // raw_accel.z = (rx_data[4] << 8) | rx_data[5];
-            // raw_gyro.x = (rx_data[10] << 8) | rx_data[11];
-            // raw_gyro.y = (rx_data[8] << 8) | rx_data[9];
-            // raw_gyro.z = (rx_data[12] << 8) | rx_data[13];
-            // mpu->spi_device.acc_milligs[iter].x = (float) (raw_accel.x) * (2.0/32768.0);
-            // mpu->spi_device.acc_milligs[iter].y = (float) (raw_accel.y) * (2.0/32768.0);
-            // mpu->spi_device.acc_milligs[iter].z = (float) (raw_accel.z) * (2.0/32768.0);
-            // dest_array_2[iter] = ( (rx_data[2] << 8) | rx_data[3] ) / 16384.0;
+            ESP_ERROR_CHECK( spi_device_transmit(MPUs[1].spi_device, &t) );
+            dest_array_2[iter] = (float) ( (rx_data[2] << 8) | rx_data[3] ) / 16384.0;
         } else {
-            // dest_array_2[iter] = 0;
-            senslog("Device '1' is not available!");
+            dest_array_2[iter] = 0;
         }
 
         vTaskDelay(1 / portTICK_PERIOD_MS); // delay for 1ms
