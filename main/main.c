@@ -8,6 +8,11 @@
 #include "microsd.h"
 
 
+typedef struct {
+	FILE* measures_file;
+	char filepath[255];
+} MPU_FILE_STRUCT;
+
 // Whole device's common object
 typedef struct {
 	char SN[41];		// device's unique serial number
@@ -22,11 +27,13 @@ typedef struct {
 	// Connection handlers
 	EventGroupHandle_t wifi_event_group;	// Wi-Fi stack handling
 
-	//MicroSD presence
+	// MicroSD presence
 	bool microsd_installed;
+	char sd_sensors_dir[255];
 
 	// Attached sensors
 	MPU_DEVICE_STRUCT MPUs[3];
+	MPU_FILE_STRUCT files[3];
 } VIBRABOX_STRUCT;
 
 // Measures handler structure plus timestamps
@@ -36,6 +43,13 @@ typedef struct {
 	long double stamp_end;		// 10 bytes
 	float accelerobuf[2][1000];	// 2 * 1000 * 4 bytes
 } MEASURE_STRUCT;	// ~ 8020+ bytes
+
+// Struct meant to be written into SD
+typedef struct {
+	long double stamp_start;	// 10 bytes
+	long double stamp_end;		// 10 bytes
+	float readyFFT[1024];		// 4096 bytes
+} SD_DATABLOCK_MPU_STRUCT;
 
 // Formed message which string is meant to be sent via MQTT
 typedef struct {
@@ -127,23 +141,19 @@ static void form_mean_FFT(MESSAGE_STRUCT* message) {
 
 // Init SD and if success - then make files dancing
 static void start_SD_casablanca(MESSAGE_STRUCT* message) {
-	// 	char dated_filename[40];
-	// 	snprintf(dated_filename, sizeof(dated_filename), "%s/%s.txt", directory, getDateByMask());
-	// 	// SD directory and file detection 
-	// 	if( sd_file_exists(dated_filename) ) {
-	// 		printf("File exists!\n");
-	// 		sd_file_delete(dated_filename);
-	// 	}
-	// 	// Create subroot based on device's serial number
-	// 	snprintf(SD_PATH, sizeof(SD_PATH), "%s", BOX.SN);
-	// 	sd_directory_create(SD_PATH);
-	// 	// Create folder for sensors into device's subroot
-	// 	snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors", BOX.SN);
-	// 	sd_directory_create(SD_PATH);		
-	// 	// Create folder for current sensor
-	// 	snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors/%s", BOX.SN, CONNECTED_SENSORS[0]);
-	// 	sd_directory_create(SD_PATH);
-	// 	// SD card write cycle
+		// char dated_filename[40];
+		// snprintf(dated_filename, sizeof(dated_filename), "%s/%s.txt", directory, getDateByMask());
+		// // SD directory and file detection
+		// // Create subroot based on device's serial number
+		// snprintf(SD_PATH, sizeof(SD_PATH), "%s", BOX.SN);
+		// sd_directory_create(SD_PATH);
+		// // Create folder for sensors into device's subroot
+		// snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors", BOX.SN);
+		// sd_directory_create(SD_PATH);		
+		// // Create folder for current sensor
+		// snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors/%s", BOX.SN, CONNECTED_SENSORS[0]);
+		// sd_directory_create(SD_PATH);
+		// SD card write cycle
 	// 	if( sd_file_create(dated_filename) ) {
 	// 		// Open file for appending into it after remaining contents
 	// 		FILE* created_file = sd_file_open(dated_filename, "a");// append mode
@@ -158,7 +168,6 @@ static void start_SD_casablanca(MESSAGE_STRUCT* message) {
 	// 		sd_file_append(created_file, "\r\n");
 	// 		sd_file_close(created_file);
 	// 	}
-	// 	// SD binary write cycle
 	// 	sd_directory_create("binary_sensors");
 	// 	dated_filename[0] = 0;	// clear string
 	// 	snprintf(dated_filename, sizeof(dated_filename), "%s/%s.bin", "binary_sensors", getDateByMask());
@@ -168,7 +177,25 @@ static void start_SD_casablanca(MESSAGE_STRUCT* message) {
 	// 		sd_file_close(created_file);
 	// 		sd_rewrite_binary_example(dated_filename);
 	// 	}
+
 	// if( sd_is_card_mounted() ) {}
+
+	// Write binary to SD card
+
+	// Form block of binary data
+	SD_DATABLOCK_MPU_STRUCT datablock;
+	datablock.stamp_start = message->mpu_measures.stamp_start;
+	datablock.stamp_end = message->mpu_measures.stamp_end;
+	memcpy(datablock.readyFFT, message->vReal, sizeof(message->vReal));
+
+
+
+	// if( sd_file_exists(dated_filename) ) {
+	// 	printf("File exists!\n");
+	// 	sd_file_delete(dated_filename);
+	// }
+
+
 }
 
 // Generate according to serial number MQTT room path for messages delivering
@@ -179,37 +206,27 @@ static void message_form_path(MESSAGE_STRUCT* message, int mpu_number) {
 
 // Append system info, magnitudes from FFT and timestamps into a single JSON message
 static void message_form(MESSAGE_STRUCT* message) {
-	int count_to_out = SAMPLES_COUNT / 2; // pick a half of FFT output
-	const char divider_string[] = ",";
-	const char* numbermask = "%.2f";
-	const char* stampmask = "%.3lf";
-	char str_buf[16];
-
+	int count_to_out = SAMPLES_COUNT / 2 - 1; // pick a half of FFT output
 	message->msg_string[0] = 0;	// clear message string
-
 	// Append info
-	strcat(message->msg_string, "{\"info\":{\"measure_freq\":1024,\"time_from_inms\":");
-	// Start
-	snprintf(str_buf, sizeof(str_buf), stampmask, message->mpu_measures.stamp_start);
-	strcat(message->msg_string, str_buf);
-	// End
-	strcat(message->msg_string, ",\"time_till_inms\":");
-	snprintf(str_buf, sizeof(str_buf), stampmask, message->mpu_measures.stamp_end);
-	strcat(message->msg_string, str_buf);
-	strcat(message->msg_string, ",\"mean_fft\":");
-	// Mean FFT
-	snprintf(str_buf, sizeof(str_buf), numbermask, message->vRealMean);
-	strcat(message->msg_string, str_buf);
+	// Start and end timestamps and mean FFT value
+	int len = snprintf(
+		message->msg_string,
+		sizeof(message->msg_string),
+		"{\"info\":{\"measure_freq\":1024,\"time_from_inms\":%.3LF,\"time_till_inms\":%.3LF,\"mean_fft\":%.2f},\"fft\":[",
+		message->mpu_measures.stamp_start,
+		message->mpu_measures.stamp_end,
+		message->vRealMean
+	);
 	// Append magnitudes
-	strcat(message->msg_string, "},\"fft\":[");
-	for(int iter = 0; iter < count_to_out; iter++) {
-		// form a measurestring from an array element
-		snprintf(str_buf, 12, numbermask, message->vReal[iter]);
-		strcat(message->msg_string, str_buf);
-		// .. and append divider beside the last one
-		if(iter != count_to_out-1) strcat(message->msg_string, divider_string);
+	for(int iter = 0; iter <= count_to_out; iter++) {
+		len += snprintf(
+			message->msg_string + len,
+			sizeof(message->msg_string) - len,
+			iter != count_to_out ? "%.2f," : "%.2f]}",	// append divider beside the last value
+			message->vReal[iter]
+		);
 	}
-	strcat(message->msg_string, "]}");
 }
 
 // Task that should grab measuring data from sensors
@@ -246,11 +263,13 @@ void fftTask(void* pvParam) {
 		else {
 			printf("[SYSTEM] Free memory: %d bytes\n", esp_get_free_heap_size());
 
-			// start_SD_casablanca(&ongoing_message);
 
 			if(BOX.MPUs[0].ready) {
 				form_FFT(&ongoing_message, 0);
 				form_mean_FFT(&ongoing_message);
+				
+				if(BOX.microsd_installed) start_SD_casablanca(&ongoing_message);
+
 				message_form(&ongoing_message);
 				printf("Message for 'MPU0' is ready, time_end is: %LF\n", ongoing_message.mpu_measures.stamp_end);
 			
@@ -264,6 +283,9 @@ void fftTask(void* pvParam) {
 			if(BOX.MPUs[1].ready) {
 				form_FFT(&ongoing_message, 1);
 				form_mean_FFT(&ongoing_message);
+
+				if(BOX.microsd_installed) start_SD_casablanca(&ongoing_message);
+
 				message_form(&ongoing_message);
 				printf("Message for 'MPU1' is ready, time_end is: %LF\n", ongoing_message.mpu_measures.stamp_end);
 
@@ -288,12 +310,14 @@ void connected_cb(void *self, void *params) {
 
 	// mqtt_subscribe(client, MQTT_ROOM_PREFIX, 0);
 
-	// BOX.xReturnedSensorTask = xTaskCreatePinnedToCore(kiloTask, "kiloTask", 8 * 1024, client, 5, &xSensorTask, 1);
 	printf("Connected to MQTT broker - starting tasks\n");
 	// Sensor task starts and should not be re-created if disconnects
-	if(BOX.xSensorTask == NULL) BOX.xReturnedSensorTask = xTaskCreate(kiloTask, "kiloTask", 16 * 1024, NULL, 7, &(BOX.xSensorTask) );
+	if(BOX.xSensorTask == NULL) {
+		BOX.xReturnedSensorTask = xTaskCreatePinnedToCore(kiloTask, "kiloTask", 16 * 1024, NULL, 7, &BOX.xSensorTask, 1);	// 2nd core
+		// BOX.xReturnedSensorTask = xTaskCreate(kiloTask, "kiloTask", 16 * 1024, NULL, 7, &BOX.xSensorTask );
+	}
 	if(BOX.xFFTTask == NULL) {
-		BOX.xReturnedFFTTask = xTaskCreate(fftTask, "fftTask", 32 * 1024, client, 5, &(BOX.xFFTTask) );
+		BOX.xReturnedFFTTask = xTaskCreate(fftTask, "fftTask", 32 * 1024, client, 5, &BOX.xFFTTask );
 		printf("[APP] Resuming FTT/send task ...\n");
 	} else {
 		vTaskResume(BOX.xFFTTask);
