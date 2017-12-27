@@ -6,7 +6,7 @@ import os
 import time
 import code # for keyboard interrupting
 import json
-import serial
+# import serial
 import utils
 
 # MATPLOTLIB PART
@@ -25,6 +25,20 @@ y1_axis = y1_array
 y2_axis = y2_array
 line1 = None
 
+# MATPLOTLIB INIT
+def init_plot():
+    # <matplot configuration
+    global line1, line2
+    fig = plt.figure(figsize=(7, 7))
+    fig.patch.set_facecolor('white')
+    plt.ion()  # set plot to animated
+
+    line1, = plt.plot(x_axis, y1_axis)
+
+    line2, = plt.plot(x_axis, y2_axis)
+
+    plt.draw()
+    plt.pause(0.1)
 
 # SOCKET PART
 import socket
@@ -34,33 +48,17 @@ SOCK_HOST = ''
 SOCK_PORT = 8080
 SOCK_MTU  = 1500
 
-# MATPLOTLIB INIT
-def init_plot():
-    # <matplot configuration
-    global line1, line2
-    fig = plt.figure(figsize=(7, 7))
-    fig.patch.set_facecolor('white')
-    plt.ion()  # set plot to animated
-    
-    line1, = plt.plot(x_axis, y1_axis)
-
-    line2, = plt.plot(x_axis, y2_axis)
-
-    plt.draw()
-    plt.pause(0.1)
-
-
 # # MQTT PART
 import paho.mqtt.client as paho
 
 box1_sensors_topics = [
-    "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_0",
-    "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_1",
+    "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_0_acc_fft",
+    "/neuroautomatica/esp-1D9A0591-CF88-4EBB-9F7A-DBF4A300D636/sensors/mpu9255_1_acc_fft",
 ]
 
 box2_sensors_topics = [
-    "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_0",
-    "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_1",
+    "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_0_acc_fft",
+    "/neuroautomatica/esp-D50C689A-2ABD-4D02-8074-D93BD1E1ECD9/sensors/mpu9255_1_acc_fft",
 ]
 
 mqtt_id = 'server_receiver' # id must be unique, if not present - then generated on server
@@ -89,10 +87,10 @@ def on_message(client, userdata, msg):
     # fft = extract_fft_array(data)
     output_array = []
     data = str(msg.payload)
-    
+
     try:
         json_object  = json.loads(data)
-        output_array = json_object['fft']
+        output_array = json_object['data']
         json_string = None
 
         if output_array : # or if len(output_array)
@@ -122,13 +120,52 @@ def on_message(client, userdata, msg):
 def on_disconnect(client, userdata, rc):
   if rc != 0: print 'Unexpected disconnection'
 
-
 global_buffer_str = None
 
+
+# HTTP PART
+from BaseHTTPServer import BaseHTTPRequestHandler, HTTPServer
+
+class S(BaseHTTPRequestHandler):
+    def _set_headers(self):
+        self.send_response(200)
+        self.send_header('Content-type', 'text/html')
+        self.end_headers()
+
+    def do_GET(self):
+        self._set_headers()
+        self.wfile.write("<html><body><h1>hi!</h1></body></html>")
+
+    def do_HEAD(self):
+        self._set_headers()
+
+    def do_POST(self):
+        # Doesn't do anything with posted data
+        self._set_headers()
+        self.wfile.write("<html><body><h1>POST!</h1></body></html>")
+
+
+def run(server_class=HTTPServer, handler_class=S, port=80):
+    server_address = ('', port)
+    httpd = server_class(server_address, handler_class)
+    print 'Starting httpd...'
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    from sys import argv
+
+    if len(argv) == 2:
+        run(port=int(argv[1]))
+    else:
+        run()
+
+
+# MAIN APP PART
 def extract_fft_array(socket_data):
     global global_buffer_str
     input_str = str(socket_data)
-    
+
     json_string = None
     output_array = []
 
@@ -174,7 +211,7 @@ def extract_fft_array(socket_data):
 
 
     # # Find if incoming string has a full message
-    # elif ssp != -1 and csp != -1 and ssp < csp:      
+    # elif ssp != -1 and csp != -1 and ssp < csp:
     #    # If income data is exact message
     #    if ssp == 0 and csp == string_length:
     #       pass
@@ -184,11 +221,11 @@ def extract_fft_array(socket_data):
     #       # end = s.find('ZZZ', start)
     #       global_buffer_str = input_str[ssp:csp]
 
-        
+
     #    global_buffer_str = '' # clear global buffer
-    
+
     # elif global_buffer_str != '':
-        
+
     #    input_str = global_buffer_str + input_str
 
     # else:
@@ -221,7 +258,7 @@ def main():
     # sock.bind(client_address)
     # sock.listen(1)  # 1 is queue length
     # print 'socket binded'
-    
+
 
     # conn, addr = sock.accept()
     # print 'connected:', addr
@@ -250,7 +287,7 @@ def main():
     #             line1.set_ydata(y_array)
     #             plt.draw()
     #             plt.pause(0.1)
-                    
+
 
     #       except ValueError as e:
     #         print 'Not a json'
@@ -276,7 +313,7 @@ def main():
     #      else:
     #        print >>sys.stderr, 'no more data from', client_address
     #        break
-                
+
     # finally:
     #   # Clean up the connection
     #   connection.close()

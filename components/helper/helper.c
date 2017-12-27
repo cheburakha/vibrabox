@@ -33,7 +33,7 @@ void deviceInfo() {
 }
 
 void deviceRestart() {
-	printf("Restarting now.\n");
+	printf("Restarting now ...\n");
 	fflush(stdout);
 	esp_restart();
 }
@@ -53,7 +53,7 @@ char* pseudo_guid_generator() {
 
 	for (int t=0; t<nLen+1; t++) {
 	    int r = rand () % 16;
-	    char c = ' ';   
+	    char c = ' ';
 
 	    switch (szTemp[t]) {
 	        case 'x' : { c = szHex [r]; } break;

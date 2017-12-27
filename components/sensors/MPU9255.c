@@ -5,6 +5,8 @@
 #include "soc/gpio_struct.h"
 #include "driver/gpio.h"
 
+
+#include "helper.h"
 #include "MPU9255.h"
 
 #define SENSOR_LOGGING true
@@ -172,7 +174,7 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
     esp_err_t ret;
     ret = spi_bus_add_device(spi_bus, &new_mpu.devcfg, &(new_mpu.spi_device) );
     assert(ret == ESP_OK);
-    
+
     if(ret != ESP_OK) {
         senslog("Cannot add mpu to bus, code is '%d'!", ret);
         return new_mpu;
@@ -198,7 +200,7 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 
     // check device responding
     uint32_t who_am_i = spi_reg_read(new_mpu.spi_device, REGISTERS.WHO_AM_I);
-    
+
     if (who_am_i != MPU9250 && who_am_i != MPU9255) {
         senslog("Cannot find MPU on 'bus_%d/cspin_%d', code is '%d'!", spi_bus, cs_pin, ret);
         senslog("Releasing MPU on pin '%d' ... ", cs_pin);
@@ -210,16 +212,15 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
         senslog("MPU is present: '%x'!", new_mpu.version);
 
         // Append name for device
-        new_mpu.name[0] = 0;
         switch (cs_pin) {
             case GPIO_NUM_19:
-                strcat(new_mpu.name, "mpu9255_0");
+                snprintf(new_mpu.name, sizeof(new_mpu.name), "mpu9255_0");
                 break;
             case GPIO_NUM_23:
-                strcat(new_mpu.name, "mpu9255_1");
+                snprintf(new_mpu.name, sizeof(new_mpu.name), "mpu9255_1");
                 break;
             default:
-                strcat(new_mpu.name, "mpu9255_x");
+                snprintf(new_mpu.name, sizeof(new_mpu.name), "mpu9255_x");
                 break;
         }
     }
@@ -237,13 +238,13 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 }
 
 
-void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1, float* dest_array_2) {
+void mpu_read_data(MPU_STRUCT* MPUs, float* dest_array_1, float* dest_array_2) {
     static const uint8_t tx_data[14] = {0x00};
     static uint8_t rx_data[14];
 
     // raw_data_s raw_accel;
     // raw_data_s raw_gyro;
-    
+
     spi_transaction_t t;
     t.flags = 0;
     t.cmd = 0;
@@ -253,13 +254,13 @@ void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1, float* dest_arr
     t.user = 0;
 
     t.tx_buffer = tx_data;
-    
+
     bool available_sensors[3];
-    
-    available_sensors[0] = (MPUs[0].found && MPUs[0].ready);
+
+    available_sensors[0] = (MPUs[0].device.found && MPUs[0].device.ready);
     if(!available_sensors[0]) senslog("MPU '0' is not available!");
-    
-    available_sensors[1] = (MPUs[1].found && MPUs[1].ready);
+
+    available_sensors[1] = (MPUs[1].device.found && MPUs[1].device.ready);
     if(!available_sensors[1]) senslog("MPU '1' is not available!");
 
     for(int iter = 0; iter < 1000; iter++) {
@@ -271,7 +272,7 @@ void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1, float* dest_arr
             memset(rx_data, 0, sizeof rx_data);
             t.rx_buffer = rx_data;
 
-            ESP_ERROR_CHECK( spi_device_transmit(MPUs[0].spi_device, &t) );
+            ESP_ERROR_CHECK( spi_device_transmit(MPUs[0].device.spi_device, &t) );
 
             // raw_accel.x = (rx_data[2] << 8) | rx_data[3];
             // raw_accel.y = (rx_data[0] << 8) | rx_data[1];
@@ -291,7 +292,7 @@ void mpu_read_data(MPU_DEVICE_STRUCT* MPUs, float* dest_array_1, float* dest_arr
             memset(rx_data, 0, sizeof rx_data);
             t.rx_buffer = rx_data;
 
-            ESP_ERROR_CHECK( spi_device_transmit(MPUs[1].spi_device, &t) );
+            ESP_ERROR_CHECK( spi_device_transmit(MPUs[1].device.spi_device, &t) );
             dest_array_2[iter] = (float) ( (rx_data[2] << 8) | rx_data[3] ) / 16384.0;
         } else {
             dest_array_2[iter] = 0;

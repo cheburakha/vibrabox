@@ -29,6 +29,8 @@
 #ifndef HELPER_H_
     #define HELPER_H_
 
+    #define COUNT(x)  (sizeof(x) / sizeof((x)[0]))
+
 	// MATH - MIN/MAX/ABS etc. macros
 	#define MIN(a,b)			((a<b)?(a):(b))
 	#define MAX(a,b)			((a>b)?(a):(b))
