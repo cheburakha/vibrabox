@@ -19,7 +19,6 @@
 // Network components
 #include "esp_wifi.h"
 #include "mqtt.h"
-#include "espcurl.h"
 
 // Storage components
 #include "nvs_kv.h"		// Non-Volatile Storage wrapper for key-value handling
@@ -107,44 +106,19 @@ VIBRABOX_STRUCT BOX;
 
 
 static const char *GET_REQUEST = "GET " WEB_URL " HTTP/1.0\r\n"
-    "Host: "WEB_SERVER"\r\n"
-    "User-Agent: esp-idf/1.0 esp32\r\n"
-    "\r\n";
+	"Host: "WEB_SERVER"\r\n"
+	"User-Agent: esp-idf/1.0 esp32\r\n"
+	"\r\n";
 
 static const char *POST_REQUEST = "POST " WEB_URL " HTTP/1.0\r\n"
-    "Host: "WEB_SERVER"\r\n"
-    "User-Agent: esp-idf/1.0 esp32\r\n"
+	"Host: "WEB_SERVER"\r\n"
+	"User-Agent: esp-idf/1.0 esp32\r\n"
 	"name1=wololo1&name2=wololo2\r\n"
-    "\r\n";
+	"\r\n";
 
-static void testPOST() {
-    char *hdrbuf = calloc(1024, 1);	// init the pointer to array of 1024 elements by 1 size each and full em by zeroes
-    assert(hdrbuf);
-    char *bodybuf = calloc(4096, 1);
-    assert(bodybuf);
-
-	systemlog_ramleft();
-
-    printf("HTTP POST with 3 params\r\n");
-
-	if (formpost) curl_formfree(formpost);
-	formpost = NULL;
-	lastptr = NULL;
-
-    // Add parameters
-    curl_formadd(&formpost, &lastptr, CURLFORM_COPYNAME, "param1", CURLFORM_COPYCONTENTS, "1234", CURLFORM_END);
-    curl_formadd(&formpost, &lastptr, CURLFORM_COPYNAME, "param2", CURLFORM_COPYCONTENTS, "esp32", CURLFORM_END);
-    curl_formadd(&formpost, &lastptr, CURLFORM_COPYNAME, "param3", CURLFORM_COPYCONTENTS, "Test from ESP32", CURLFORM_END);
-
-    int res = Curl_POST(SETTINGS_POST_URL, hdrbuf, bodybuf, 1024, 4096);
-	Curl_print_response(hdrbuf, bodybuf, res);
-
-	free(bodybuf);
-    free(hdrbuf);
-}
 
 float hamming_window(int n, int _N) {
-    return (0.54f - 0.46f * cosf(2*M_PI*n/(_N-1)));
+	return (0.54f - 0.46f * cosf(2*M_PI*n/(_N-1)));
 }
 
 #define FFTSIZE 128
@@ -169,7 +143,7 @@ void fixedFFTtest(short siren_array[]) {
 		xx[i] = (siren_array[i] - 64/2) << 8;
 		fx[i] = xx[i] * hamming_window(i, FFTSIZE);
 	}
-    // Pass to fix_fft real array, imaginary array,
+	// Pass to fix_fft real array, imaginary array,
 	int scale = fix_fft(&fx[0], &fx[FFTSIZE], log2n, 0);
 	printf("scale = %d\n", scale);
 
@@ -184,7 +158,7 @@ void fixedFFTtest(short siren_array[]) {
 }
 
 static void FFT(MESSAGE_STRUCT* message, int mpu_number) {
-    // Shift the measures array first
+	// Shift the measures array first
 
 
 	// Fill the real array by measurements from accelerations
@@ -304,6 +278,27 @@ static void send_datablock(MESSAGE_STRUCT* message, mqtt_client* client, char* r
 	}
 }
 
+//
+static int sendTextFileViaPost(char* domain) {
+	char request[1000];	// 1 * 1000 bytes
+
+	static const char HTTP_TYPE[]	= "POST";
+	static const char HTTP_PROTO[] 	= "HTTP/1.0";
+	static const char HTTP_HOST[]	= "Host:";
+	static const char HTTP_UA[] 	= "User-Agent: esp-idf/1.0 esp32";
+	static const char HTTP_CTYPE[] 	= "Content-Type: multipart/form-data; boundary=";
+	static const char HTTP_CBOUND[] = "------------------------------31063722920652";	// arbitrary, up to 70 symbols
+	static const char HTTP_CLEN[] 	= "Content-Length:";
+
+	int len = 0;
+	len += snprintf(request + len, sizeof(request) - len, "%s %s %s\r\n", HTTP_TYPE, WEB_URL, HTTP_PROTO);
+	len += snprintf(request + len, sizeof(request) - len, "%s %s\r\n", HTTP_HOST, WEB_SERVER);
+	len += snprintf(request + len, sizeof(request) - len, "%s\r\n", HTTP_UA);
+	len += snprintf(request + len, sizeof(request) - len, "\r\n");
+
+	return len;
+}
+
 // Task that should grab measuring data from sensors
 void kiloTask(void *pvParam) {
 	MEASURE_STRUCT mpu_data;
@@ -318,7 +313,7 @@ void kiloTask(void *pvParam) {
 
 		if(!xQueueSend(BOX.qh, &mpu_data, 1000)) systemlog_error("Failed to insert into queue for 1000 seconds!\n");
 	}
-    // Finish task
+	// Finish task
 	BOX.xSensorTask = NULL;
 	vTaskDelete(NULL);	// task closes itself
 }
@@ -342,7 +337,7 @@ void fftTask(void* pvParam) {
 		} else {
 			systemlog_ramleft();
 
-            // Handle data from various sensors
+			// Handle data from various sensors
 			for(int iter = 0; iter < COUNT(BOX.MPUs); iter++) {
 				if(BOX.MPUs[iter].device.ready) {
 					FFT(&ongoing_message, iter);
@@ -355,16 +350,8 @@ void fftTask(void* pvParam) {
 			}
 		}
 	}
-    // Finish task
+	// Finish task
 	BOX.xFFTTask = NULL;
-	vTaskDelete(NULL);	// task closes itself
-}
-
-// Task that should compute FFT data from emasurements and send them via MQTT
-void curlTask(void* pvParam) {
-	Curl_info();
-	testPOST();
-
 	vTaskDelete(NULL);	// task closes itself
 }
 
@@ -458,9 +445,6 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 
 			initTimeSystem(BOX.wifi_event_group); // start RTC with SNTP sync - will be performed only after Wi-Fi connection
 
-            // tskNO_AFFINITY is for selecting any suitable core arbitrary by FreeRTOS
-			// xTaskCreatePinnedToCore(&curlTask, "curlTask", 10*1024, NULL, 5, NULL, tskNO_AFFINITY);
-
 			// Connect to MQTT server with serial number of current device
 			// mqtt_start(&mqtt_client_settings);
 			break;
@@ -484,92 +468,92 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 }
 
 static void http_get_task(void *pvParameters) {
-    const struct addrinfo hints = {
-        .ai_family = AF_INET,
-        .ai_socktype = SOCK_STREAM,
-    };
-    struct addrinfo *res;
-    struct in_addr *addr;
-    int s, r;
-    char recv_buf[64];
+	const struct addrinfo hints = {
+		.ai_family = AF_INET,
+		.ai_socktype = SOCK_STREAM,
+	};
+	struct addrinfo *res;
+	struct in_addr *addr;
+	int s, r;
+	char recv_buf[64];
 
-    while(true) {
-        // Wait for the callback to set the CONNECTED_BIT in the event group
-        xEventGroupWaitBits( BOX.wifi_event_group, CONNECTED_BIT, false, true, portMAX_DELAY );
-        printf("Connected to AP\n");
+	while(true) {
+		// Wait for the callback to set the CONNECTED_BIT in the event group
+		xEventGroupWaitBits( BOX.wifi_event_group, CONNECTED_BIT, false, true, portMAX_DELAY );
+		printf("Connected to AP\n");
 
-        int err = getaddrinfo(WEB_SERVER, "80", &hints, &res);
+		int err = getaddrinfo(WEB_SERVER, "80", &hints, &res);
 
-        if(err != 0 || res == NULL) {
-            printf("DNS lookup failed err=%d res=%p\n", err, res);
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-            continue;
-        }
+		if(err != 0 || res == NULL) {
+			printf("DNS lookup failed err=%d res=%p\n", err, res);
+			vTaskDelay(1000 / portTICK_PERIOD_MS);
+			continue;
+		}
 
-        /* Code to print the resolved IP.
-           Note: inet_ntoa is non-reentrant, look at ipaddr_ntoa_r for "real" code */
-        addr = &((struct sockaddr_in *)res->ai_addr)->sin_addr;
-        printf("DNS lookup succeeded. IP=%s\n", inet_ntoa(*addr));
+		/* Code to print the resolved IP.
+		   Note: inet_ntoa is non-reentrant, look at ipaddr_ntoa_r for "real" code */
+		addr = &((struct sockaddr_in *)res->ai_addr)->sin_addr;
+		printf("DNS lookup succeeded. IP=%s\n", inet_ntoa(*addr));
 
-        s = socket(res->ai_family, res->ai_socktype, 0);
-        if(s < 0) {
-            printf("... Failed to allocate socket.\n");
-            freeaddrinfo(res);
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-            continue;
-        }
-        printf("... allocated socket\n");
+		s = socket(res->ai_family, res->ai_socktype, 0);
+		if(s < 0) {
+			printf("... Failed to allocate socket.\n");
+			freeaddrinfo(res);
+			vTaskDelay(1000 / portTICK_PERIOD_MS);
+			continue;
+		}
+		printf("... allocated socket\n");
 
-        if( connect(s, res->ai_addr, res->ai_addrlen) != 0 ) {
-            printf("... socket connect failed errno=%d\n", errno);
-            close(s);
-            freeaddrinfo(res);
-            vTaskDelay(4000 / portTICK_PERIOD_MS);
-            continue;
-        }
+		if( connect(s, res->ai_addr, res->ai_addrlen) != 0 ) {
+			printf("... socket connect failed errno=%d\n", errno);
+			close(s);
+			freeaddrinfo(res);
+			vTaskDelay(4000 / portTICK_PERIOD_MS);
+			continue;
+		}
 
-        printf("... connected\n");
-        freeaddrinfo(res);
+		printf("... connected\n");
+		freeaddrinfo(res);
 
-        if( write(s, POST_REQUEST, strlen(POST_REQUEST)) < 0 ) {
-            printf("... socket send failed\n");
-            close(s);
-            vTaskDelay(4000 / portTICK_PERIOD_MS);
-            continue;
-        }
-        printf("... socket send success\n");
+		if( write(s, POST_REQUEST, strlen(POST_REQUEST)) < 0 ) {
+			printf("... socket send failed\n");
+			close(s);
+			vTaskDelay(4000 / portTICK_PERIOD_MS);
+			continue;
+		}
+		printf("... socket send success\n");
 
-        struct timeval receiving_timeout;
-        receiving_timeout.tv_sec = 5;
-        receiving_timeout.tv_usec = 0;
-        if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &receiving_timeout,
-                sizeof(receiving_timeout)) < 0) {
-            printf("... failed to set socket receiving timeout\n");
-            close(s);
-            vTaskDelay(4000 / portTICK_PERIOD_MS);
-            continue;
-        }
-        printf("... set socket receiving timeout success\n");
+		struct timeval receiving_timeout;
+		receiving_timeout.tv_sec = 5;
+		receiving_timeout.tv_usec = 0;
+		if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &receiving_timeout,
+				sizeof(receiving_timeout)) < 0) {
+			printf("... failed to set socket receiving timeout\n");
+			close(s);
+			vTaskDelay(4000 / portTICK_PERIOD_MS);
+			continue;
+		}
+		printf("... set socket receiving timeout success\n");
 
-        /* Read HTTP response */
-        do {
-            bzero(recv_buf, sizeof(recv_buf));
-            r = read(s, recv_buf, sizeof(recv_buf)-1);
-            for(int i = 0; i < r; i++) {
-                putchar(recv_buf[i]);
-            }
+		/* Read HTTP response */
+		do {
+			bzero(recv_buf, sizeof(recv_buf));
+			r = read(s, recv_buf, sizeof(recv_buf)-1);
+			for(int i = 0; i < r; i++) {
+				putchar(recv_buf[i]);
+			}
 			printf("\r\n");
-        } while(r > 0);
+		} while(r > 0);
 
-        printf("... done reading from socket. Last read return=%d errno=%d\r\n", r, errno);
-        close(s);
-        for(int countdown = 10; countdown >= 0; countdown--) {
-            printf("%d... \n", countdown);
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-        }
+		printf("... done reading from socket. Last read return=%d errno=%d\r\n", r, errno);
+		close(s);
+		for(int countdown = 10; countdown >= 0; countdown--) {
+			printf("%d... \n", countdown);
+			vTaskDelay(1000 / portTICK_PERIOD_MS);
+		}
 		systemlog_ramleft();
-        printf("Starting again!\n");
-    }
+		printf("Starting again!\n");
+	}
 }
 
 void obtainSettings() {
@@ -582,7 +566,7 @@ void obtainSettings() {
 	}
 	systemlog("Device serial number is: %s\n", BOX.SETTINGS.SN);
 
-    // Network settings
+	// Network settings
 	snprintf(BOX.SETTINGS.WIFI_SSID, sizeof(BOX.SETTINGS.WIFI_SSID), "%s", DEFAULT_WIFI_SSID);
 	snprintf(BOX.SETTINGS.WIFI_PASS, sizeof(BOX.SETTINGS.WIFI_SSID), "%s", DEFAULT_WIFI_PASS);
 	systemlog("WIFI SSID:[%s] and PASS:[%s]\n", BOX.SETTINGS.WIFI_SSID, BOX.SETTINGS.WIFI_PASS);
@@ -594,7 +578,7 @@ void obtainSettings() {
 // Generate according to serial number MQTT room path for messages delivering
 static void form_paths(VIBRABOX_STRUCT* box) {
 	for(int iter = 0; iter < COUNT(box->MPUs); iter++) {
-        // Make MQTT paths
+		// Make MQTT paths
 		snprintf(box->MPUs[iter].room_path, sizeof(box->MPUs[iter].room_path), "%s%s/sensors/%s_acc_fft", SETTINGS_MQTT_ROOM_PREFIX, box->SETTINGS.SN, box->MPUs[iter].device.name);
 	}
 }
@@ -661,7 +645,7 @@ static void initNetwork() {
 	// wifi_config_t wifi_config;
 	// strcpy( (char*) wifi_config.sta.ssid, BOX.SETTINGS.WIFI_SSID );		// cast SSID char array to uint8_t array
 	// strcpy( (char*) wifi_config.sta.password, BOX.SETTINGS.WIFI_PASS );
-    //
+	//
 	// printf("Network initialization ...\n");
 	// printf("SSID is: %s, PASS is: %s\n", wifi_config.sta.ssid, wifi_config.sta.password);
 
