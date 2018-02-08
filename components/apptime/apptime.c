@@ -79,17 +79,17 @@ void initTimeSystem(EventGroupHandle_t* wifi_events) {
 
 	printf("Initializing SNTP..\n");
 	sntp_setoperatingmode(SNTP_OPMODE_POLL);
-	sntp_setservername(0, SNTP_HOST);
+	sntp_setservername(0, DEFAULT_SNTP_HOST);
 	sntp_init();
 
 	// HACK: KOSTYL TM, not mine - wait for time to be set
-	while(timeinfo.tm_year < (2016 - 1900) && ++sntp_attemp < SNTP_RETRY_COUNT) {
-		printf("Waiting for system time to be set... (%d/%d)\n", sntp_attemp, SNTP_RETRY_COUNT);
-		
+	while(timeinfo.tm_year < (2016 - 1900) && ++sntp_attemp < DEFAULT_SNTP_RETRY_COUNT) {
+		printf("Waiting for system time to be set... (%d/%d)\n", sntp_attemp, DEFAULT_SNTP_RETRY_COUNT);
+
 		// Update global UNIX time, update global local time and assign to synced UNIX time
 		unixtime_synced = whatCurrentUnixTimeIs();
 		ticks_when_synced = whatTicksSinceStart();
-		
+
 		vTaskDelay(1000 / portTICK_RATE_MS);
 	}
 	printf("Time gained! No TZ specified\n");

@@ -1,4 +1,7 @@
-#include "helper.h"
+#include <stdint.h> // or #include <types.h>
+#include <stddef.h>
+#include "extended_math.h"
+
 #include "include/arduinoFFT.h"
 
 /* Private function */
@@ -106,7 +109,7 @@ void arduinoFFT_Windowing(float *vData, uint16_t samples, uint8_t windowType, ui
 			weighingFactor = 0.54 * (1.0 - cos(twoPi * ratio));
 			break;
 		case FFT_WIN_TYP_TRIANGLE: /* triangle (Bartlett) */
-			weighingFactor = 1.0 - ((2.0 * abs(indexMinusOne - (samplesMinusOne / 2.0))) / samplesMinusOne);
+			weighingFactor = 1.0 - ((2.0 * ABS(indexMinusOne - (samplesMinusOne / 2.0))) / samplesMinusOne);
 			break;
 		case FFT_WIN_TYP_BLACKMAN: /* blackmann */
 			weighingFactor = 0.42323 - (0.49755 * (cos(twoPi * ratio))) + (0.07922 * (cos(fourPi * ratio)));
@@ -145,4 +148,3 @@ float arduinoFFT_MajorPeak(float *vD, uint16_t samples, float samplingFrequency)
 	/* retuned value: interpolated frequency peak apex */
 	return(interpolatedX);
 }
-

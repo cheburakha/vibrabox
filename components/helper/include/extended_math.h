@@ -1,0 +1,19 @@
+#include <math.h>
+
+#ifndef EXTENDED_MATH_H_
+    #define EXTENDED_MATH_H_
+
+	// MATH - MIN/MAX/ABS etc. macros
+	#define MIN(a,b)			((a<b)?(a):(b))
+	#define MAX(a,b)			((a>b)?(a):(b))
+	#define ABS(x)				((x>0)?(x):(-x))
+	#define sq(x) ((x)*(x))
+	#define constrain(amt,low,high) ((amt)<(low)?(low):((amt)>(high)?(high):(amt)))
+
+	// MATH - constants
+    #define M_PI 	3.14159265358979323846
+	#define PI		3.14159265359
+	#define twoPi 	6.28318531
+	#define fourPi 	12.56637061
+
+#endif

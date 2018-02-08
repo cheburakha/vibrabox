@@ -558,3 +558,63 @@ void Curl_cleanup() {
 		curl_initialized = 0;
 	}
 }
+
+// Print some info about curl environment
+void Curl_info() {
+	curl_version_info_data *data = curl_version_info(CURLVERSION_NOW);
+
+    printf("\r\n=========\r\n");
+    printf("cURL INFO\r\n");
+    printf("=========\r\n\n");
+
+    printf("Curl version info\r\n");
+    printf("  version: %s - %d\r\n", data->version, data->version_num);
+    printf("Host: %s\r\n", data->host);
+    if (data->features & CURL_VERSION_IPV6) {
+        printf("- IP V6 supported\r\n");
+    } else {
+        printf("- IP V6 NOT supported\r\n");
+    }
+    if (data->features & CURL_VERSION_SSL) {
+        printf("- SSL supported\r\n");
+    } else {
+        printf("- SSL NOT supported\r\n");
+    }
+    if (data->features & CURL_VERSION_LIBZ) {
+        printf("- LIBZ supported\r\n");
+    } else {
+        printf("- LIBZ NOT supported\r\n");
+    }
+    if (data->features & CURL_VERSION_NTLM) {
+        printf("- NTLM supported\r\n");
+    } else {
+        printf("- NTLM NOT supported\r\n");
+    }
+    if (data->features & CURL_VERSION_DEBUG) {
+        printf("- DEBUG supported\r\n");
+    } else {
+        printf("- DEBUG NOT supported\r\n");
+    }
+    if (data->features & CURL_VERSION_UNIX_SOCKETS) {
+        printf("- UNIX sockets supported\r\n");
+    } else {
+        printf("- UNIX sockets NOT supported\r\n");
+    }
+    printf("Protocols:\r\n");
+    int i=0;
+    while(data->protocols[i] != NULL) {
+        printf("- %s\r\n", data->protocols[i]);
+        i++;
+    }
+}
+
+// Print the response of comed packet
+void Curl_print_response(char *hd, char * bdy, int res) {
+	if (res) {
+		printf("     ERROR: %d [%s]\r\n", res, bdy);
+	}
+	else {
+		printf("\r\n____________ Response HEADER: ____________\r\n%s\r\n^^^^^^^^^^^^ Response HEADER: ^^^^^^^^^^^^\r\n", hd);
+		printf("\r\n____________ Response BODY: ____________\r\n%s\r\n^^^^^^^^^^^^ Response BODY: ^^^^^^^^^^^^\r\n", bdy);
+	}
+}

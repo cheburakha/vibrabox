@@ -1,31 +1,54 @@
 #include "helper.h"
 #include "settings.h"
+#include "extended_math.h"
 
-#include "mqtt.h"
+#include "esp_system.h"
+
 #include "apptime.h"
 #include "MPU9255.h"
+#include "fixedFFT.h"
 #include "arduinoFFT.h"
-#include "microsd.h"
+
+// FreeRTOS libs
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "freertos/queue.h"
+#include "freertos/event_groups.h"
+
+// Network components
+#include "esp_wifi.h"
+#include "mqtt.h"
 #include "espcurl.h"
+
+// Storage components
+#include "nvs_kv.h"		// Non-Volatile Storage wrapper for key-value handling
+#include "microsd.h"	// micro SD library wrapper over virtual file system
+
+#include "lwip/err.h"
+#include "lwip/sockets.h"
+#include "lwip/sys.h"
+#include "lwip/netdb.h"
+#include "lwip/dns.h"
 
 // Whole device's common object
 typedef struct {
-	char SN[41];		// device's unique serial number
+	SETTINGS_STRUCT SETTINGS;	// device's SN, WIFI SSID/PASS etc
 
 	// FreeRTOS tasks and queue management
 	QueueHandle_t qh;
-	BaseType_t xReturnedSensorTask;
-	BaseType_t xReturnedFFTTask;
+	BaseType_t 	xReturnedSensorTask;
+	BaseType_t 	xReturnedFFTTask;
 	TaskHandle_t xSensorTask;
 	TaskHandle_t xFFTTask;
 
 	// Connection handlers - WiFi and MQTT variables
 	EventGroupHandle_t wifi_event_group;	// Wi-Fi stack handling
 	mqtt_client *client;
-	bool mqtt_connected;
+	bool mqtt_is_connected;
 
 	// MicroSD presence
-	bool microsd_installed;
+	bool microsd_is_installed;
 	char sd_sensors_dir[255];
 
 	// Attached sensors devices
@@ -44,7 +67,7 @@ typedef struct {
 typedef struct {
 	long double stamp_start;	// 10 bytes
 	long double stamp_end;		// 10 bytes
-	float readyFFT[1024];		// 4096 bytes
+	float readyFFT[1024];		// 4 * 1024 bytes
 } SD_DATABLOCK_MPU_STRUCT;
 
 // Formed message which string is meant to be sent via MQTT
@@ -68,20 +91,6 @@ typedef struct {
 // Spawn device's global object
 VIBRABOX_STRUCT BOX;
 
-// static void shift_FFT() {
-	// Shift array to right at 1024
-	// if(inner_amount >= 1024) {
-	// 	for(int iter = 0; iter < inner_amount; iter++) {
-	// 		if(iter <= 640) FFT_buffer[iter + 1024] = FFT_buffer[iter];
-	// 	}
-	// }
-	// // Append new values
-	// for(int iter = 0; iter < 1024; iter++) {
-	// 	FFT_buffer[iter] = message->mpu_measures.acc_buf_x[iter];
-	// }
-	// if(inner_amount <= 640) inner_amount += 1024;
-// }
-
 // static void form_diagonal() {
 // 	Vector length as dimensional diagonal for three orthogonal axis
 // 	vReal[iter] = sqrt(
@@ -91,99 +100,93 @@ VIBRABOX_STRUCT BOX;
 // 	);
 // }
 
-// Print some info about curl environment
-//---------------------
-static void curl_info()
-{
-	curl_version_info_data *data = curl_version_info(CURLVERSION_NOW);
+/* Constants that aren't configurable in menuconfig */
+#define WEB_SERVER "cheburakha.ru"
+#define WEB_PORT 80
+#define WEB_URL "http://cheburakha.ru/"
 
-    printf("\r\n=========\r\n");
-    printf("cURL INFO\r\n");
-    printf("=========\r\n\n");
 
-    printf("Curl version info\r\n");
-    printf("  version: %s - %d\r\n", data->version, data->version_num);
-    printf("Host: %s\r\n", data->host);
-    if (data->features & CURL_VERSION_IPV6) {
-        printf("- IP V6 supported\r\n");
-    } else {
-        printf("- IP V6 NOT supported\r\n");
-    }
-    if (data->features & CURL_VERSION_SSL) {
-        printf("- SSL supported\r\n");
-    } else {
-        printf("- SSL NOT supported\r\n");
-    }
-    if (data->features & CURL_VERSION_LIBZ) {
-        printf("- LIBZ supported\r\n");
-    } else {
-        printf("- LIBZ NOT supported\r\n");
-    }
-    if (data->features & CURL_VERSION_NTLM) {
-        printf("- NTLM supported\r\n");
-    } else {
-        printf("- NTLM NOT supported\r\n");
-    }
-    if (data->features & CURL_VERSION_DEBUG) {
-        printf("- DEBUG supported\r\n");
-    } else {
-        printf("- DEBUG NOT supported\r\n");
-    }
-    if (data->features & CURL_VERSION_UNIX_SOCKETS) {
-        printf("- UNIX sockets supported\r\n");
-    } else {
-        printf("- UNIX sockets NOT supported\r\n");
-    }
-    printf("Protocols:\r\n");
-    int i=0;
-    while(data->protocols[i] != NULL) {
-        printf("- %s\r\n", data->protocols[i]);
-        i++;
-    }
-}
+static const char *GET_REQUEST = "GET " WEB_URL " HTTP/1.0\r\n"
+    "Host: "WEB_SERVER"\r\n"
+    "User-Agent: esp-idf/1.0 esp32\r\n"
+    "\r\n";
 
-//---------------------------------------------------------
-static void print_response(char *hd, char * bdy, int res) {
-	bool print_verbose = true;
-	if (res) {
-		printf("     ERROR: %d [%s]\r\n", res, bdy);
-	}
-	else {
-		if(print_verbose) {
-			printf("\r\n____________ Response HEADER: ____________\r\n%s\r\n^^^^^^^^^^^^ Response HEADER: ^^^^^^^^^^^^\r\n", hd);
-			printf("\r\n____________ Response BODY: ____________\r\n%s\r\n^^^^^^^^^^^^ Response BODY: ^^^^^^^^^^^^\r\n", bdy);
-		}
-		else printf("     OK.");
-	}
-}
+static const char *POST_REQUEST = "POST " WEB_URL " HTTP/1.0\r\n"
+    "Host: "WEB_SERVER"\r\n"
+    "User-Agent: esp-idf/1.0 esp32\r\n"
+	"name1=wololo1&name2=wololo2\r\n"
+    "\r\n";
 
 static void testPOST() {
-    char *hdrbuf = calloc(1024, 1);
+    char *hdrbuf = calloc(1024, 1);	// init the pointer to array of 1024 elements by 1 size each and full em by zeroes
     assert(hdrbuf);
     char *bodybuf = calloc(4096, 1);
     assert(bodybuf);
 
+	systemlog_ramleft();
+
     printf("HTTP POST with 3 params\r\n");
 
 	if (formpost) curl_formfree(formpost);
-	formpost=NULL;
-	lastptr=NULL;
+	formpost = NULL;
+	lastptr = NULL;
 
     // Add parameters
     curl_formadd(&formpost, &lastptr, CURLFORM_COPYNAME, "param1", CURLFORM_COPYCONTENTS, "1234", CURLFORM_END);
     curl_formadd(&formpost, &lastptr, CURLFORM_COPYNAME, "param2", CURLFORM_COPYCONTENTS, "esp32", CURLFORM_END);
     curl_formadd(&formpost, &lastptr, CURLFORM_COPYNAME, "param3", CURLFORM_COPYCONTENTS, "Test from ESP32", CURLFORM_END);
 
-	static char Post_testURL[] = "http://10.66.80.150:80";
-
-    int res = Curl_POST(Post_testURL, hdrbuf, bodybuf, 1024, 4096);
-	print_response(hdrbuf, bodybuf, res);
+    int res = Curl_POST(SETTINGS_POST_URL, hdrbuf, bodybuf, 1024, 4096);
+	Curl_print_response(hdrbuf, bodybuf, res);
 
 	free(bodybuf);
     free(hdrbuf);
 }
 
-static void form_FFT(MESSAGE_STRUCT* message, int mpu_number) {
+float hamming_window(int n, int _N) {
+    return (0.54f - 0.46f * cosf(2*M_PI*n/(_N-1)));
+}
+
+#define FFTSIZE 128
+
+void fixedFFTtest(short siren_array[]) {
+	int log2n = 7; // 2^10 = 1024
+
+	const int fs = 16384;
+
+	short fx[FFTSIZE * 2];
+	short xx[FFTSIZE * 2];
+
+	short module[FFTSIZE];
+
+	for(int i = FFTSIZE; i < FFTSIZE*2; i++) {
+		fx[i] = 0;
+		xx[i] = 0;
+	}
+
+	for (int i = 0; i < FFTSIZE; i++){
+		// xx[i] = (siren_array[i+1] - 64/2) << 8;
+		xx[i] = (siren_array[i] - 64/2) << 8;
+		fx[i] = xx[i] * hamming_window(i, FFTSIZE);
+	}
+    // Pass to fix_fft real array, imaginary array,
+	int scale = fix_fft(&fx[0], &fx[FFTSIZE], log2n, 0);
+	printf("scale = %d\n", scale);
+
+	for(int i = 0; i < FFTSIZE; i++) {
+		module[i] = (short) sqrt((double)(fx[i] * fx[i] + fx[FFTSIZE+i] * fx[FFTSIZE+i]));
+	}
+
+	for(int i = 0; i < FFTSIZE / 2; i++) {
+		module[i] *= 2; // restore amplitude
+		printf("Index: %d, iter: %d, module: %d\n", i * (fs / 2) / (FFTSIZE/2), i, module[i]);
+	}
+}
+
+static void FFT(MESSAGE_STRUCT* message, int mpu_number) {
+    // Shift the measures array first
+
+
 	// Fill the real array by measurements from accelerations
 	for (int iter = 0; iter < MEASUREMENT_FREQ; iter++) {
 		// HACK - take only x dimension on that development stage
@@ -208,10 +211,8 @@ static void form_FFT(MESSAGE_STRUCT* message, int mpu_number) {
 		// Form an absolute magnitudes
 		message->vReal[iter] = ABS(message->vReal[iter]);
 	}
-}
 
-// Calculate average vReal result
-static void form_mean_FFT(MESSAGE_STRUCT* message) {
+	// Form mean FFT - calculate the average vReal result
 	float mean = message->vReal[0];
 	for (int iter = 1; iter < SAMPLES_COUNT; iter++) {
 		mean = (mean + message->vReal[iter]) / 2.0;
@@ -219,20 +220,21 @@ static void form_mean_FFT(MESSAGE_STRUCT* message) {
 	message->vRealMean = mean;
 }
 
+
 // Init SD and if success - then make files dancing
 static void write_datablock(MESSAGE_STRUCT* message) {
-	if(!BOX.microsd_installed) return;
+	if(!BOX.microsd_is_installed) return;
 		// char dated_filename[40];
 		// snprintf(dated_filename, sizeof(dated_filename), "%s/%s.txt", directory, getDateByMask());
 		// // SD directory and file detection
 		// // Create subroot based on device's serial number
-		// snprintf(SD_PATH, sizeof(SD_PATH), "%s", BOX.SN);
+		// snprintf(SD_PATH, sizeof(SD_PATH), "%s", BOX.SETTINGS.SN);
 		// sd_directory_create(SD_PATH);
 		// // Create folder for sensors into device's subroot
-		// snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors", BOX.SN);
+		// snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors", BOX.SETTINGS.SN);
 		// sd_directory_create(SD_PATH);
 		// // Create folder for current sensor
-		// snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors/%s", BOX.SN, CONNECTED_SENSORS[0]);
+		// snprintf(SD_PATH, sizeof(SD_PATH), "%s/sensors/%s", BOX.SETTINGS.SN, CONNECTED_SENSORS[0]);
 		// sd_directory_create(SD_PATH);
 		// SD card write cycle
 	// 	if( sd_file_create(dated_filename) ) {
@@ -275,31 +277,8 @@ static void write_datablock(MESSAGE_STRUCT* message) {
 
 }
 
-// Forms a json item string from array's items
-int packArrayIntoField(char* outstring, int buflen, float* array, int arrcount) {
-	// value is bytes written
-	int written = snprintf(outstring, buflen, "[");
-	for(int iter = 0; iter <= arrcount - 1; iter++) {
-		written += snprintf(
-			outstring + written,// pointer where start to append
-			buflen - written,	// length that remains available
-			"%.2f,",			// append value and divider beside the last item
-			array[iter]
-		);
-	}
-	written += snprintf(outstring + written, buflen - written, "%.2f]", array[arrcount]);
-    return written;
-}
-
-// Form a lovely pair of key and it's value together into a string
-int addPair(char* outstring, int buflen, char* key, char* value) {
-	return snprintf(outstring, buflen, "%s:%s,", key, value);
-}
-
 // Append system info, magnitudes from FFT and timestamps into a single JSON message
 static void make_datablock(MESSAGE_STRUCT* message) {
-	message->msg_string[0] = 0;	// clear message string
-
 	int len = snprintf(message->msg_string, sizeof(message->msg_string), "{");
 	len += snprintf(message->msg_string + len, sizeof(message->msg_string) - len, "\"type\":\"mpu9255_0_acc_fft\",");
 	len += snprintf(message->msg_string + len, sizeof(message->msg_string) - len, "\"freq\":1024,");
@@ -308,7 +287,7 @@ static void make_datablock(MESSAGE_STRUCT* message) {
 	len += snprintf(message->msg_string + len, sizeof(message->msg_string) - len, "\"mean_fft\":%.2f,", message->vRealMean);
 
 	len += snprintf(message->msg_string + len, sizeof(message->msg_string) - len, "\"data\":");
-	len += packArrayIntoField(
+	len += StringlibPackArrayIntoField(
 		message->msg_string + len,
 		sizeof(message->msg_string) - len,
 		message->vReal,			// pointer to array
@@ -319,7 +298,7 @@ static void make_datablock(MESSAGE_STRUCT* message) {
 
 // Send JSON datablock via MQTT
 static void send_datablock(MESSAGE_STRUCT* message, mqtt_client* client, char* room_path) {
-	if(BOX.mqtt_connected) {
+	if(BOX.mqtt_is_connected) {
 		printf("MQTT publishing to room '%s'...\n", room_path);
 		mqtt_publish(client, room_path, message->msg_string, strlen(message->msg_string), 0, 0);
 	}
@@ -337,12 +316,14 @@ void kiloTask(void *pvParam) {
 		mpu_read_data(BOX.MPUs, mpu_data.accelerobuf[0], mpu_data.accelerobuf[1]);	// form 1kHz x 1sec of triple-axis acceleration data
 		mpu_data.stamp_end = whatCurrentMilliTimeIs();
 
-		if(!xQueueSend(BOX.qh, &mpu_data, 1000)) {
-			printf("Failed to insert into queue for 1000 seconds!\n");
-		}
+		if(!xQueueSend(BOX.qh, &mpu_data, 1000)) systemlog_error("Failed to insert into queue for 1000 seconds!\n");
 	}
     // Finish task
 	BOX.xSensorTask = NULL;
+	vTaskDelete(NULL);	// task closes itself
+}
+
+void sdTask(void *pvParam) {
 	vTaskDelete(NULL);	// task closes itself
 }
 
@@ -354,17 +335,18 @@ void fftTask(void* pvParam) {
 	MESSAGE_STRUCT ongoing_message;
 
 	while(true) {
-		if(!xQueueReceive(BOX.qh, &ongoing_message.mpu_measures, 5000)) {
-			puts("Failed to receive sensor data within 5000 ms");
-		}
-		else {
-			printf("[SYSTEM] Free memory: %d bytes\n", esp_get_free_heap_size());
 
-            // Handle data from veious sensors
+		if(!xQueueReceive(BOX.qh, &ongoing_message.mpu_measures, 5000)) {
+			systemlog_error("Failed to receive sensor data within 5000 ms");
+			// puts("Failed to receive sensor data within 5000 ms");
+		} else {
+			systemlog_ramleft();
+
+            // Handle data from various sensors
 			for(int iter = 0; iter < COUNT(BOX.MPUs); iter++) {
 				if(BOX.MPUs[iter].device.ready) {
-					form_FFT(&ongoing_message, iter);
-					form_mean_FFT(&ongoing_message);
+					FFT(&ongoing_message, iter);
+					// fixedFFTtest(  );
 
 					make_datablock(&ongoing_message);
 					write_datablock(&ongoing_message);
@@ -380,7 +362,7 @@ void fftTask(void* pvParam) {
 
 // Task that should compute FFT data from emasurements and send them via MQTT
 void curlTask(void* pvParam) {
-	curl_info();
+	Curl_info();
 	testPOST();
 
 	vTaskDelete(NULL);	// task closes itself
@@ -389,9 +371,9 @@ void curlTask(void* pvParam) {
 // MQTT CALLBACKS
 void connected_cb(void *self, void *params) {
 	mqtt_client *client = (mqtt_client *) self;
-	BOX.mqtt_connected = true;
+	BOX.mqtt_is_connected = true;
 
-	// mqtt_subscribe(client, MQTT_ROOM_PREFIX, 0);
+	// mqtt_subscribe(client, SETTINGS_MQTT_ROOM_PREFIX, 0);
 
 	printf("Connected to MQTT broker - starting tasks\n");
 	// Sensor task starts and should not be re-created if disconnects
@@ -408,7 +390,7 @@ void connected_cb(void *self, void *params) {
 	}
 }
 void disconnect_cb(void *self, void *params) {
-	BOX.mqtt_connected = true;
+	BOX.mqtt_is_connected = true;
 	printf("Disconnecting..\n");
 	if(BOX.xFFTTask != NULL) {
 		vTaskSuspend(BOX.xFFTTask);
@@ -444,8 +426,8 @@ void disconnect_cb(void *self, void *params) {
 
 // MQTT settings structure
 mqtt_settings mqtt_client_settings = {
-	.host = HOST_IP,
-	.port = MQTT_PORT,
+	.host = SETTINGS_HOST_IP,
+	.port = SETTINGS_MQTT_PORT,
 	.client_id = "mqtt_client_id",
 	.username = "esp32login",
 	.password = "esp32pass",
@@ -472,25 +454,26 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 			break;
 		case SYSTEM_EVENT_STA_GOT_IP:
 			xEventGroupSetBits(BOX.wifi_event_group, CONNECTED_BIT);
+			systemlog_success("Wi-Fi connected\n");
 
-			initTimeSystem(BOX.wifi_event_group); // start RTC with SNTP sync - will be performed after Wi-Fi connection
+			initTimeSystem(BOX.wifi_event_group); // start RTC with SNTP sync - will be performed only after Wi-Fi connection
 
             // tskNO_AFFINITY is for selecting any suitable core arbitrary by FreeRTOS
-			xTaskCreatePinnedToCore(&curlTask, "curlTask", 10*1024, NULL, 5, NULL, tskNO_AFFINITY);
+			// xTaskCreatePinnedToCore(&curlTask, "curlTask", 10*1024, NULL, 5, NULL, tskNO_AFFINITY);
 
 			// Connect to MQTT server with serial number of current device
-			mqtt_start(&mqtt_client_settings);
+			// mqtt_start(&mqtt_client_settings);
 			break;
 
 		case SYSTEM_EVENT_STA_DISCONNECTED:
-			printf("DISCONNECTED FROM WI-FI\n");
+			systemlog_warn("Wi-Fi disconnected!\n");
 
 			/* This is a workaround as ESP32 WiFi libs don't currently
 			   auto-reassociate. */
 			esp_wifi_connect();
 
 			// Disconnect form MQTT server
-			mqtt_stop();
+			// mqtt_stop();
 
 			xEventGroupClearBits(BOX.wifi_event_group, CONNECTED_BIT);
 			break;
@@ -500,91 +483,123 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 	return ESP_OK;
 }
 
-// Obtain device's unique ID (from internal SPI flash or generate new one)
-// That unique ID is meaningful for MQTT network and SD writing purposes
-void retrieveDeviceSN() {
-	// Total SN length assumed to be 20
-	char obtained_SN[41]; 	// 41th is '\0'
-	obtained_SN[0] = 0;		// clear string
-	size_t SN_length = sizeof(obtained_SN);
+static void http_get_task(void *pvParameters) {
+    const struct addrinfo hints = {
+        .ai_family = AF_INET,
+        .ai_socktype = SOCK_STREAM,
+    };
+    struct addrinfo *res;
+    struct in_addr *addr;
+    int s, r;
+    char recv_buf[64];
 
-	nvs_handle flash_handler;
-	esp_err_t err = nvs_open("storage", NVS_READWRITE, &flash_handler);
+    while(true) {
+        // Wait for the callback to set the CONNECTED_BIT in the event group
+        xEventGroupWaitBits( BOX.wifi_event_group, CONNECTED_BIT, false, true, portMAX_DELAY );
+        printf("Connected to AP\n");
 
-	if (err == ESP_OK) {
-		printf("[SYSTEM] Reading serial number from NVS ...\n");
-		bool sn_remains_in_flash = false;
-		// Try to get serial number from device's internal flash
-		err = nvs_get_str(flash_handler, "serial_number", obtained_SN, &SN_length);
-		switch (err) {
-			case ESP_OK:
-				printf("[SYSTEM] Done reading, serial number is: '%s'\n", obtained_SN);
-				sn_remains_in_flash = true;
-				break;
-			case ESP_ERR_NVS_NOT_FOUND:
-				printf("[SYSTEM] There is no serial number in flash yet!\n");
-				break;
-			case ESP_ERR_NVS_INVALID_LENGTH:
-				printf("[SYSTEM] Length is not sufficient!\n");
-				break;
-			default :
-				printf("[SYSTEM] Error (%d) for serial number reading!\n", err);
-		}
-		// Generate new serial number if not present
-		if(!sn_remains_in_flash) {
-			snprintf(obtained_SN, sizeof(obtained_SN), "esp-%s", pseudo_guid_generator());	// 4-symbol prefix + 36-symbol pseudo GUID + '\0'
-			// Write generated serial to flash
-			err = nvs_set_str(flash_handler, "serial_number", obtained_SN);
-			printf("[SYSTEM] Writing updates in NVS: %s\n", (err != ESP_OK) ? "failed!" : "done");
-			// Commit written value - after setting any values, nvs_commit()
-			// must be called to ensure changes are written to flash storage.
-			err = nvs_commit(flash_handler);
-			printf("[SYSTEM] Committing updates in NVS: %s\n", (err != ESP_OK) ? "failed!" : "done");
-		}
-		// Close the storage handler
-		nvs_close(flash_handler);
-	} else {
-		printf("[SYSTEM] Error (%d) opening NVS handle!\n", err);
+        int err = getaddrinfo(WEB_SERVER, "80", &hints, &res);
+
+        if(err != 0 || res == NULL) {
+            printf("DNS lookup failed err=%d res=%p\n", err, res);
+            vTaskDelay(1000 / portTICK_PERIOD_MS);
+            continue;
+        }
+
+        /* Code to print the resolved IP.
+           Note: inet_ntoa is non-reentrant, look at ipaddr_ntoa_r for "real" code */
+        addr = &((struct sockaddr_in *)res->ai_addr)->sin_addr;
+        printf("DNS lookup succeeded. IP=%s\n", inet_ntoa(*addr));
+
+        s = socket(res->ai_family, res->ai_socktype, 0);
+        if(s < 0) {
+            printf("... Failed to allocate socket.\n");
+            freeaddrinfo(res);
+            vTaskDelay(1000 / portTICK_PERIOD_MS);
+            continue;
+        }
+        printf("... allocated socket\n");
+
+        if( connect(s, res->ai_addr, res->ai_addrlen) != 0 ) {
+            printf("... socket connect failed errno=%d\n", errno);
+            close(s);
+            freeaddrinfo(res);
+            vTaskDelay(4000 / portTICK_PERIOD_MS);
+            continue;
+        }
+
+        printf("... connected\n");
+        freeaddrinfo(res);
+
+        if( write(s, POST_REQUEST, strlen(POST_REQUEST)) < 0 ) {
+            printf("... socket send failed\n");
+            close(s);
+            vTaskDelay(4000 / portTICK_PERIOD_MS);
+            continue;
+        }
+        printf("... socket send success\n");
+
+        struct timeval receiving_timeout;
+        receiving_timeout.tv_sec = 5;
+        receiving_timeout.tv_usec = 0;
+        if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &receiving_timeout,
+                sizeof(receiving_timeout)) < 0) {
+            printf("... failed to set socket receiving timeout\n");
+            close(s);
+            vTaskDelay(4000 / portTICK_PERIOD_MS);
+            continue;
+        }
+        printf("... set socket receiving timeout success\n");
+
+        /* Read HTTP response */
+        do {
+            bzero(recv_buf, sizeof(recv_buf));
+            r = read(s, recv_buf, sizeof(recv_buf)-1);
+            for(int i = 0; i < r; i++) {
+                putchar(recv_buf[i]);
+            }
+			printf("\r\n");
+        } while(r > 0);
+
+        printf("... done reading from socket. Last read return=%d errno=%d\r\n", r, errno);
+        close(s);
+        for(int countdown = 10; countdown >= 0; countdown--) {
+            printf("%d... \n", countdown);
+            vTaskDelay(1000 / portTICK_PERIOD_MS);
+        }
+		systemlog_ramleft();
+        printf("Starting again!\n");
+    }
+}
+
+void obtainSettings() {
+	// Obtain device's unique ID (from internal SPI flash or generate the new one)
+	// That unique ID is meaningful for network and SD writing purposes
+	size_t SN_length = sizeof(BOX.SETTINGS.SN);
+	if ( NVSKeyValueRead("serial_number", BOX.SETTINGS.SN, SN_length) != ESP_OK ) {
+		snprintf(BOX.SETTINGS.SN, SN_length, "esp-%s", StringlibGeneratePseudoGUID());	// SN string: 4-symbol prefix + 36-symbol pseudo GUID + '\0' = 41 symbols
+		NVSKeyValueWrite("serial_number", BOX.SETTINGS.SN);	// write generated serial into flash
 	}
-	// Set the final string to global variable
-	snprintf(BOX.SN, sizeof(BOX.SN), "%s", obtained_SN);
+	systemlog("Device serial number is: %s\n", BOX.SETTINGS.SN);
+
+    // Network settings
+	snprintf(BOX.SETTINGS.WIFI_SSID, sizeof(BOX.SETTINGS.WIFI_SSID), "%s", DEFAULT_WIFI_SSID);
+	snprintf(BOX.SETTINGS.WIFI_PASS, sizeof(BOX.SETTINGS.WIFI_SSID), "%s", DEFAULT_WIFI_PASS);
+	systemlog("WIFI SSID:[%s] and PASS:[%s]\n", BOX.SETTINGS.WIFI_SSID, BOX.SETTINGS.WIFI_PASS);
+
+	// Pass unique ID to MQTT settings
+	snprintf(mqtt_client_settings.client_id, sizeof(mqtt_client_settings.client_id), "%s", BOX.SETTINGS.SN);
 }
 
 // Generate according to serial number MQTT room path for messages delivering
 static void form_paths(VIBRABOX_STRUCT* box) {
 	for(int iter = 0; iter < COUNT(box->MPUs); iter++) {
         // Make MQTT paths
-		snprintf(box->MPUs[iter].room_path, sizeof(box->MPUs[iter].room_path), "%s%s/sensors/%s_acc_fft", MQTT_ROOM_PREFIX, box->SN, box->MPUs[iter].device.name);
+		snprintf(box->MPUs[iter].room_path, sizeof(box->MPUs[iter].room_path), "%s%s/sensors/%s_acc_fft", SETTINGS_MQTT_ROOM_PREFIX, box->SETTINGS.SN, box->MPUs[iter].device.name);
 	}
 }
 
-static void initSystem() {
-	// Non-Volatile Storage partition initialization
-	// Call it before TCP/IP stack init - TCP testing needs NVS for some purposes
-	esp_err_t err = nvs_flash_init();
-	if (err == ESP_ERR_NVS_NO_FREE_PAGES) {
-		// NVS partition was truncated and needs to be erased
-		// Retry nvs_flash_init
-		printf("[SYSTEM] NVS resetting!\n");
-		ESP_ERROR_CHECK(nvs_flash_erase());
-		err = nvs_flash_init();
-	}
-	ESP_ERROR_CHECK( err );
-
-	// Set device serial number
-	retrieveDeviceSN();
-	printf("[SYSTEM] Device serial number is: %s\n", BOX.SN);
-
-	// Init FreeRTOS variables
-	BOX.xSensorTask = NULL;
-	BOX.xFFTTask 	= NULL;
-	// Create queue with 1 almost always free place for buffering (while CPU is being overheaded)
-	BOX.qh = xQueueCreate(2, sizeof(MEASURE_STRUCT));
-
-	// Pass unique ID to MQTT settings
-	mqtt_client_settings.client_id[0] = 0;
-	strcpy(mqtt_client_settings.client_id, BOX.SN);
-
+void startSensors() {
 	// Start SPI buses and sensors accordingly
 	// Start VSPI bus - MOSI is 21, MISO is 22, SCLK is 18
 	spi_init(VSPI_HOST, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_18);
@@ -596,57 +611,81 @@ static void initSystem() {
 	// spi_init(HSPI_HOST, GPIO_NUM_17, GPIO_NUM_5, GPIO_NUM_16);
 	// Init second sensor, CS pin is 23
 	BOX.MPUs[1].device = mpu_init(VSPI_HOST, GPIO_NUM_23);
+}
+
+static void initSystem() {
+	// Call NVS flash init before TCP/IP stack init - TCP testing needs NVS for some purposes
+	NVSInit();
+
+	// Set device serial number, WiFi credentials etc
+	obtainSettings();
+
+	startSensors();
 
 	// MICROSD LIB USES HSPI
-	BOX.microsd_installed = sd_init();
-	if( BOX.microsd_installed ) {
-		printf("[SYSTEM] SD card is installed\n");
+	BOX.microsd_is_installed = sd_init();
+	if( BOX.microsd_is_installed ) {
+		systemlog_success("SD card is installed\n");
 		// Final file path _INSIDE SDCARD LIB_ will be as exampled: "/sdcard/sensor1/20171212.txt"
 		// There it will be as sensor1/20171212.txt
 	} else {
-		printf("[SYSTEM] SD card not found!\n");
+		systemlog_error("SD card not found!\n");
 	}
+
+	// Init FreeRTOS variables
+	BOX.xSensorTask = NULL;
+	BOX.xFFTTask 	= NULL;
+	// Create queue with 1 almost always free place for buffering (while CPU is being overheaded)
+	BOX.qh = xQueueCreate(2, sizeof(MEASURE_STRUCT));
 
 	form_paths(&BOX);
 
-	printf("[SYSTEM] Free memory: %d bytes\n", esp_get_free_heap_size());
+	systemlog_ramleft();
 }
 
 static void rebootSystem() {
-	printf("Attempting to reboot a system!\n");
-	if(BOX.microsd_installed) sd_uninit(); // Uninit the SD card
+	systemlog_warn("Attempting to reboot a system!\n");
+	if(BOX.microsd_is_installed) sd_uninit(); // Uninit the SD card
 	deviceRestart();
 }
 
 // Create TCP stack and attemp to start wi-fi and connect to AP
 static void initNetwork() {
 	tcpip_adapter_init();
-
 	BOX.wifi_event_group = xEventGroupCreate();
 	ESP_ERROR_CHECK(esp_event_loop_init(wifi_event_handler, NULL));
 	wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
 	ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 	ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+	// wifi_config_t wifi_config;
+	// strcpy( (char*) wifi_config.sta.ssid, BOX.SETTINGS.WIFI_SSID );		// cast SSID char array to uint8_t array
+	// strcpy( (char*) wifi_config.sta.password, BOX.SETTINGS.WIFI_PASS );
+    //
+	// printf("Network initialization ...\n");
+	// printf("SSID is: %s, PASS is: %s\n", wifi_config.sta.ssid, wifi_config.sta.password);
+
 	wifi_config_t wifi_config = {
 		.sta = {
-			.ssid = CONFIG_WIFI_SSID,
-			.password = CONFIG_WIFI_PASSWORD,
+			.ssid = 	DEFAULT_WIFI_SSID,
+			.password = DEFAULT_WIFI_PASS,
 		},
 	};
 	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 	ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
-	printf("start the WIFI SSID:[%s] password:[%s]\n", CONFIG_WIFI_SSID, CONFIG_WIFI_PASSWORD);
+	printf("Starting the Wi-Fi with given SSID:[%s] and password:[%s]\n", DEFAULT_WIFI_SSID, DEFAULT_WIFI_PASS);
 	ESP_ERROR_CHECK(esp_wifi_start());
 }
 
 // Main APP enter point
 void app_main() {
-	// vTaskDelay(4000/portTICK_PERIOD_MS);
-	printf("[APP] Startup..\n");
+	vTaskDelay(5000/portTICK_PERIOD_MS);
+	systemlog("Startup ...\n");
 
 	// Init flash, get device ID, check stats, init SD card
 	initSystem();
-
 	// Start network stack
 	initNetwork();
+
+	xTaskCreate(&http_get_task, "http_get_task", 4096, NULL, 5, NULL);
 }

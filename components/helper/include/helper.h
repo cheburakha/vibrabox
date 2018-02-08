@@ -4,45 +4,33 @@
 #include <stdint.h> // or #include <types.h>
 #include <stddef.h>
 #include <string.h>
-#include <math.h>
 
 // ESP-specific libs
-#include "sdkconfig.h"
 #include "esp_log.h"
-#include "esp_system.h"
-#include "esp_spi_flash.h"
-#include "esp_event_loop.h"
-#include "esp_wifi.h"
-#include "esp_attr.h"
-#include "esp_sleep.h"
-#include "nvs_flash.h"
-#include "nvs.h"
-
-// FreeRTOS libs
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/semphr.h"
-#include "freertos/queue.h"
-#include "freertos/event_groups.h"
-
+#include "esp_event_loop.h" // ESP_ERROR_CHECK etc
+#include "esp_attr.h"       // IRAM/DRAM attributes
 
 #ifndef HELPER_H_
     #define HELPER_H_
 
-    #define COUNT(x)  (sizeof(x) / sizeof((x)[0]))
+    #define SYSTEM_LOGGING true
 
-	// MATH - MIN/MAX/ABS etc. macros
-	#define MIN(a,b)			((a<b)?(a):(b))
-	#define MAX(a,b)			((a>b)?(a):(b))
-	#define ABS(x)				((x>0)?(x):(-x))
-	#define sq(x) ((x)*(x))
-	#define constrain(amt,low,high) ((amt)<(low)?(low):((amt)>(high)?(high):(amt)))
+    // ANSI CONSOLE OUTPUT COLORS
+    #define ANSI_COLOR_RED     "\x1b[31m"
+    #define ANSI_COLOR_GREEN   "\x1b[32m"
+    #define ANSI_COLOR_YELLOW  "\x1b[33m"
+    #define ANSI_COLOR_BLUE    "\x1b[34m"
+    #define ANSI_COLOR_MAGENTA "\x1b[35m"
+    #define ANSI_COLOR_CYAN    "\x1b[36m"
+    #define ANSI_COLOR_RESET   "\x1b[0m"
 
-	// MATH - constants
-    #define M_PI 	3.14159265358979323846
-	#define PI		3.14159265359
-	#define twoPi 	6.28318531
-	#define fourPi 	12.56637061
+    #define systemlog(format, ... ) 		if(SYSTEM_LOGGING) printf( "[SYSTEM] " format "\n", ##__VA_ARGS__)
+    #define systemlog_success(format, ... ) if(SYSTEM_LOGGING) printf(ANSI_COLOR_GREEN "[SYSTEM] " format ANSI_COLOR_RESET "\n", ##__VA_ARGS__)
+    #define systemlog_warn(format, ... ) 	if(SYSTEM_LOGGING) printf(ANSI_COLOR_YELLOW "[SYSTEM] " format ANSI_COLOR_RESET "\n", ##__VA_ARGS__)
+    #define systemlog_error(format, ... ) 	if(SYSTEM_LOGGING) printf(ANSI_COLOR_RED "[SYSTEM] " format ANSI_COLOR_RESET "\n", ##__VA_ARGS__)
+    #define systemlog_ramleft() 			if(SYSTEM_LOGGING) printf(ANSI_COLOR_MAGENTA "[SYSTEM] Free memory: %d bytes" ANSI_COLOR_RESET "\n", esp_get_free_heap_size())
+
+    #define COUNT(x) (int) (sizeof(x) / sizeof((x)[0]))
 
 	// System
     #define MS_IN_US 1000 // milliseconds in microseconds
@@ -52,6 +40,8 @@
     void delay_in_ms(int amount);
     void deviceInfo();
     void deviceRestart();
-    char* pseudo_guid_generator();
+
+    char* StringlibGeneratePseudoGUID();
+    int StringlibPackArrayIntoField();
 
 #endif

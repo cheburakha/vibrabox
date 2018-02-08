@@ -5,8 +5,6 @@
 #include "soc/gpio_struct.h"
 #include "driver/gpio.h"
 
-
-#include "helper.h"
 #include "MPU9255.h"
 
 #define SENSOR_LOGGING true
