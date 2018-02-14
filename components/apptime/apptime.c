@@ -22,6 +22,10 @@ long long whatTicksSinceStart() {
 	return start_ticks;
 }
 
+bool timeIsSNTPready() {
+	return timeIsSynced;
+}
+
 // Switch timezone and gain localtime structure
 void applyTimezone() {
 	// Set timezone to Yekaterinburg
@@ -63,8 +67,7 @@ long double whatCurrentMilliTimeIs() {
 // Outputs current UTC date in yyyymmdd format
 char* getDateByMask(/* char* mask */) {
 	static char output_string[16];
-	output_string[0] = 0;	// clear string
-	snprintf(output_string, sizeof(output_string), "%ld%d%d", (long) (timeinfo.tm_year + 1900), (int) (timeinfo.tm_mon+1), (int) (timeinfo.tm_mday));
+	snprintf(output_string, sizeof(output_string), "%02d%02d%ld", (int) (timeinfo.tm_mday), (int) (timeinfo.tm_mon+1), (long) (timeinfo.tm_year + 1900));
 	return output_string;
 }
 

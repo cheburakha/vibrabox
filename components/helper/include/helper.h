@@ -7,7 +7,6 @@
 
 // ESP-specific libs
 #include "esp_log.h"
-#include "esp_event_loop.h" // ESP_ERROR_CHECK etc
 #include "esp_attr.h"       // IRAM/DRAM attributes
 
 #ifndef HELPER_H_
@@ -43,5 +42,5 @@
 
     char* StringlibGeneratePseudoGUID();
     int StringlibPackArrayIntoField();
-
+	
 #endif

@@ -7,6 +7,7 @@
 #include "esp_vfs_fat.h"
 #include "driver/sdspi_host.h"
 #include "sdmmc_cmd.h"
+#include <dirent.h>
 
 #include "microsd.h"
 
@@ -14,6 +15,7 @@
 
 static sdmmc_card_t* card;
 static bool card_mounted = false;
+
 
 bool sd_init() {
 	bool sd_inited = false;
@@ -71,45 +73,30 @@ bool sd_uninit() {
 	return sd_uninited;
 }
 
-bool sd_is_card_mounted() {
+bool sd_card_is_mounted() {
 	return card_mounted;
 }
 
 //
 // POSIX and C standard files libraries wrapper functions
 //
-
-// File path wrapper to form a full path in VFS FAT
-static char* form_full_filepath(char* filepath_name) {
-	static char fullpath[255];
-	snprintf(fullpath, sizeof(fullpath), "%s/%s", SD_BASE_ROOT, filepath_name);
-	return fullpath;
-}
-
 // Check if destination directory exists
 // - args: filepath string
 // -- return: bool status (true = directory/file exists, false = path doesn't exist)
 bool sd_directory_exists(char* directorypath) {
-	bool exists = false;
-	struct stat st;
-
-	if(stat(directorypath, &st) == -1) {
-	    if(ENOENT == errno) {
-	    	sdliblog("Directory '%s' doesn't exists!\n", directorypath);
-	    } else {
-	    	sdliblog("Path '%s' is errored!\n", directorypath);
-	        perror("stat");
-	    }
+	bool directory_exists = false;
+    // Try to open directory
+	DIR* dir = opendir(directorypath);
+	if (dir) {
+	    closedir(dir);
+		directory_exists = true;
+		sdliblog("Directory '%s' exists", directorypath);
+	} else if (ENOENT == errno) {
+	    sdliblog("Directory '%s' doesn't exists!\n", directorypath);
 	} else {
-	    if(S_ISDIR(st.st_mode)) {
-	        sdliblog("Directory '%s' exists", directorypath);
-	        exists = true;
-	    } else {
-	        sdliblog("Path '%s' is not a directory!", directorypath);
-	        exists = true;
-	    }
+	    sdliblog("Path '%s' is errored! Code is: '%d'\n", directorypath, errno);
 	}
-	return exists;
+	return directory_exists;
 }
 
 // Check if destination file exists
@@ -118,28 +105,18 @@ bool sd_directory_exists(char* directorypath) {
 bool sd_file_exists(char* filepath_name) {
 	bool exists;
 	struct stat st;
-	exists = (stat(form_full_filepath(filepath_name), &st) == 0);
+	exists = (stat(filepath_name, &st) == 0);
 	return exists;
-}
-
-// Calculates the size of an opened file
-// - args: filestream where to calculate
-// -- return: signed integer size
-off_t sd_file_size(FILE* filestream) {
-	struct stat st;
-	// get filestream from file descriptor
-	fstat( fileno(filestream) , &st);
-	return st.st_size;
 }
 
 // Creates blank directory by given path
 // - args: directorypath string
-// -- return: directorypath string
+// -- return: bool status
 bool sd_directory_create(char* directorypath) {
 	bool created = false;
 	if( !sd_directory_exists(directorypath) ) {
-		int ret = mkdir(	// 0 for success and -1 for unsuccess
-			form_full_filepath(directorypath),
+		int ret = mkdir(	// 0 for success and -1 for fail
+			directorypath,
 			S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH // permission bits: owner user/group read/write/execute + others read/execute
 		);
 		if(ret == 0) {
@@ -155,10 +132,10 @@ bool sd_directory_create(char* directorypath) {
 }
 
 // Opens the file i/o stream by it's path and given mode (r/w/a etc)
-// - args:
-// -- return: an opened filestream
+// - args: filepath string, file access mode
+// -- return: an opened filestream or NULL pointer if failed
 FILE* sd_file_open(char* filepath_name, char* mode) {
-	FILE* filestream = fopen( form_full_filepath(filepath_name), mode );
+	FILE* filestream = fopen( filepath_name, mode );
 	if (filestream == NULL) {
 		sdliblog("Failed to open file '%s!'", filepath_name);
 		return filestream; // NULL
@@ -167,7 +144,7 @@ FILE* sd_file_open(char* filepath_name, char* mode) {
 }
 
 // Closes the i/o stream by its given file stream
-// - args: filestream what to close
+// - args: filestream meant to be closed
 // -- return: bool status (true = closed, false = error)
 bool sd_file_close(FILE* filestream) {
 	bool file_closed = false;
@@ -180,6 +157,27 @@ bool sd_file_close(FILE* filestream) {
 	return file_closed;
 }
 
+// Calculates the size of a file by it's path
+// - args: filepath string
+// -- return: bytes size
+int sd_file_size_fp(char* filepath_name) {
+	struct stat st;
+	FILE* filestream = sd_file_open(filepath_name, "r");
+	fstat( fileno(filestream), &st );
+	sd_file_close(filestream);
+	int filesize = (int) st.st_size;	// cast off_t to int
+	return filesize;
+}
+
+// Calculates the size of an opened file
+// - args: filestream pointer
+// -- return: bytes size
+int sd_file_size_fs(FILE* filestream) {
+	struct stat st;
+	fstat( fileno(filestream), &st );
+	int filesize = (int) st.st_size;	// cast off_t to int
+	return filesize;
+}
 
 // Create an empty file if doesn't exists - otherwise just opens/closes
 // - args: filepath string
@@ -196,32 +194,15 @@ bool sd_file_create(char* filepath_name) {
 	return created;
 }
 
-// Binary writing example
-int sd_rewrite_binary_example(char* filepath_name) {
-	int ret;
-	FILE* filestream = sd_file_open(filepath_name, "wb");// rewrite binary mode
-	if (filestream == NULL) {
-		sdliblog("Failed to open file for binary rewriting!");
-		return -1;
-	}
-	long long_numbers[25] = {
-		12.23, 12.23, 12.23, 12.23, 12.23,
-		12.23, 12.23, 12.23, 12.23, 12.23,
-		12.23, 12.23, 12.23, 12.23, 12.23,
-		12.23, 12.23, 12.23, 12.23, 12.23,
-		12.23, 12.23, 12.23, 12.23, 12.23
-	};
-	ret = fwrite(long_numbers, sizeof(long_numbers), 1, filestream);
-	sd_file_close(filestream);
-	return ret;
-}
-
 // Add a string to already opened file
-// - args: filestream where to append, content string
+// - args: filestream where to append, format string with content
 // -- return: int status (ret>=0 = success, -1 = error)
-int sd_file_append(FILE* filestream, char* content) {
+int sd_file_append(FILE* filestream, char* format, ...) {// uses variadic version of vfprintf
 	int ret;
-	ret = fprintf(filestream, content);	// return is number of characters written
+	va_list args;
+	va_start (args, format);
+	ret = vfprintf (filestream, format, args);	// return is number of characters written
+	va_end (args);
 	if(ret < 0) {
 		sdliblog("Failed to write into given file!");
 		return -1;
@@ -256,8 +237,8 @@ bool sd_file_rename(char* old_filepath_name, char* new_filepath_name) {
 	} else {
 		// Rename file
 		int ret = rename(	// 0 for ok
-			form_full_filepath(old_filepath_name),
-			form_full_filepath(new_filepath_name)
+			old_filepath_name,
+			new_filepath_name
 		);
 		if(ret != 0) {
 			sdliblog("Cannot rename file '%s'!", old_filepath_name);
@@ -276,8 +257,8 @@ bool sd_directory_rename(char* old_directorypath, char* new_directorypath) {
 	bool renamed = false;
 	// Rename directory
 	int ret = rename(	// returns 0 for ok
-		form_full_filepath(old_directorypath),
-		form_full_filepath(new_directorypath)
+		old_directorypath,
+		new_directorypath
 	);
 	if(ret != 0) {
 		sdliblog("Cannot rename directory '%s'!", old_directorypath);
@@ -293,7 +274,7 @@ char* sd_file_read(char* filepath_name) {
 	static char line[64];
 	line[0] = 0;
 
-	FILE* filestream = fopen( form_full_filepath(filepath_name), "r" );
+	FILE* filestream = fopen( filepath_name, "r" );
 	if(filestream == NULL) {
 		sdliblog("Failed to open file '%s' for reading", filepath_name);
 		return NULL;
@@ -317,7 +298,7 @@ bool sd_file_delete(char* filepath_name) {
 	// Check if destination file exists before deleting
 	if( sd_file_exists(filepath_name) ) {
 		// Delete file
-		int ret = unlink(form_full_filepath(filepath_name));// 0 for ok or less 0 for error
+		int ret = unlink(filepath_name);// 0 for ok or less 0 for error
 		if(ret != 0) {
 			sdliblog("Cannot delete file '%s'!", filepath_name);
 		} else {

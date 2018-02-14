@@ -14,6 +14,8 @@
 	#define SETTINGS_MQTT_PORT 1883    // unencrypted, 8883 for encrypted
 	#define SETTINGS_MQTT_ROOM_PREFIX "/neuroautomatica/"
 	#define SETTINGS_SERVER_TCP_PORT 8080
+	#define HTTP_ADDRESS "cheburakha.ru"
+	#define HTTP_PORT "80"
 
     typedef struct {
     	char SN[41];			// device's unique serial number string
