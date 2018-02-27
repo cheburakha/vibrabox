@@ -10,6 +10,6 @@
 	long double whatCurrentMilliTimeIs();
 
 	char* getDateByMask(/* char* mask */);
-	void initTimeSystem(EventGroupHandle_t* wifi_events);
+	void initTimeSystem(EventGroupHandle_t* wifi_events, EventGroupHandle_t* sntp_events);
 
 #endif

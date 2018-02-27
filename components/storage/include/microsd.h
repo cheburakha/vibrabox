@@ -11,29 +11,36 @@
 	#define SD_BASE_ROOT "/sdcard"
 	#define SD_LOGGING true
 
+	// Struct for file description that have both stream pointer, it's name and FULL path
 	typedef struct {
 		FILE* stream;	// 4 bytes
 		char path[255];	// 4 * 255 bytes
-		char name[64];	// 4 * 64
-	} FILE_STRUCT;	// ~ 1280 bytes
+	} FILE_STRUCT;	// ~ 1024 bytes
 
 	bool sd_init();
 	bool sd_uninit();
 	bool sd_card_is_mounted();
+	int64_t sd_card_total_size();
 
-	bool sd_directory_exists(char* directorypath);
-	bool sd_directory_create(char* directorypath);
-	bool sd_directory_rename(char* old_directorypath, char* new_directorypath);
+	bool sd_directory_exist(char* path);
+	bool sd_directory_create(char* path);
+	bool sd_directory_rename(char* old_path, char* new_path);
 
-	bool sd_file_exists(char* filepath_name);
-	int sd_file_size_fp(char* filepath_name);
-	int sd_file_size_fs(FILE* filestream);
+	int64_t sd_directory_size(char* path);
+	void sd_directory_list_log(char* path);
+	int sd_files_delete_by_mask(char* dirpath, char* mask);
+
+	void sd_extract_filename(char* fullpath, char* dst_name);
+	void sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name);
+
+	bool sd_file_exist(char* path);
+	int sd_file_size(char* path);
+	int sd_file_size_stream(FILE* filestream);
 	FILE* sd_file_open(char* filepath_name, char* mode);
 	bool sd_file_close(FILE* file);
 	bool sd_file_create(char* filepath_name);
 	bool sd_file_rename(char* old_filepath_name, char* new_filepath_name);
 	int sd_file_append(FILE* file, char* format, ...);
-	int sd_file_rewrite(char* filepath_name, char* content);
 	bool sd_file_delete(char* filepath_name);
 
 #endif

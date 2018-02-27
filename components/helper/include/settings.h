@@ -4,18 +4,17 @@
 	// Connection settings
 	#define DEFAULT_WIFI_SSID "TheCisco3000"
 	#define DEFAULT_WIFI_PASS "k034782k"
-
+	// SNTP settings
 	#define DEFAULT_SNTP_HOST "pool.ntp.org"
-	#define DEFAULT_SNTP_RETRY_COUNT 20
-
+	#define DEFAULT_SNTP_RETRY_COUNT 30
+	// SD writing settings
+	#define SENSORS_DIRNAME 	"sensors"
+	#define FILE_EXTENSION 		".txt"
+	#define FILE_SIZE_LIMIT 	1 * 1024 * 1024		// 1 megabyte
+	#define SD_FREESPACE_OFFSET	500 * 1024 * 1024	// 500 megabytes
 	// Sending settings
-	#define SETTINGS_HOST_IP "5.9.57.162"
-    #define SETTINGS_POST_URL "http://10.66.80.150:80"
-	#define SETTINGS_MQTT_PORT 1883    // unencrypted, 8883 for encrypted
-	#define SETTINGS_MQTT_ROOM_PREFIX "/neuroautomatica/"
-	#define SETTINGS_SERVER_TCP_PORT 8080
 	#define HTTP_ADDRESS "cheburakha.ru"
-	#define HTTP_PORT "80"
+	#define HTTP_PORT 	 "80"
 
     typedef struct {
     	char SN[41];			// device's unique serial number string

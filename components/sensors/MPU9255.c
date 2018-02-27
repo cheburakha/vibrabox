@@ -5,14 +5,19 @@
 #include "soc/gpio_struct.h"
 #include "driver/gpio.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+
 #include "MPU9255.h"
 
-#define SENSOR_LOGGING true
-#define SPI_BUS_SPEED 20*1000*1000 // 20 MHz
+#define SENSOR_LOGGING 	true
+#define SPI_BUS_SPEED 	22*1000*1000 // total in MHz
 #define ACC_SAMPLE_RATE 1000
 
 #define senslog(format, ... ) if(SENSOR_LOGGING) printf( "[SENSOR] " format "\n", ##__VA_ARGS__)
 
+portMUX_TYPE myMutex = portMUX_INITIALIZER_UNLOCKED;
 
 static const MPU_REGISTERS REGISTERS = {
     .SMPLRT_DIV = 25,
@@ -185,11 +190,13 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 
     // wait until reset done
     uint32_t tmp = NULL;
-    for(int iter = 0; iter < 10; iter++) {
-        tmp = spi_reg_read(new_mpu.spi_device, REGISTERS.PWR_MGMT_1);
+	int loopcount = 20;
+	while(loopcount > 0 && !tmp) {
+		tmp = spi_reg_read(new_mpu.spi_device, REGISTERS.PWR_MGMT_1);
+		loopcount--;
         senslog("TMP is %u", tmp);
-        vTaskDelay(200 / portTICK_PERIOD_MS);
-    }
+        vTaskDelay(100 / portTICK_PERIOD_MS);
+	}
 
     // disable FIFO, I2C master; SPI mode only; reset all signal paths
     ESP_ERROR_CHECK(spi_reg_write(new_mpu.spi_device, REGISTERS.USER_CTRL, 0x2F));
@@ -236,9 +243,10 @@ MPU_DEVICE_STRUCT mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 }
 
 
+static const uint8_t tx_data[14] = {0x00};
+static uint8_t rx_data[14];
+
 void mpu_read_data(MPU_STRUCT* MPUs, float* dest_array_1, float* dest_array_2) {
-    static const uint8_t tx_data[14] = {0x00};
-    static uint8_t rx_data[14];
 
     // raw_data_s raw_accel;
     // raw_data_s raw_gyro;
@@ -250,19 +258,20 @@ void mpu_read_data(MPU_STRUCT* MPUs, float* dest_array_1, float* dest_array_2) {
     t.length = 14 * 8;
     t.rxlength = 14 * 8;
     t.user = 0;
-
     t.tx_buffer = tx_data;
 
-    bool available_sensors[3];
+	bool available_sensors[3];
+	taskENTER_CRITICAL(&myMutex);
+	{
+		available_sensors[0] = (MPUs[0].device.found && MPUs[0].device.ready);
+		if(!available_sensors[0]) senslog("MPU '0' is not available!");
 
-    available_sensors[0] = (MPUs[0].device.found && MPUs[0].device.ready);
-    if(!available_sensors[0]) senslog("MPU '0' is not available!");
+		available_sensors[1] = (MPUs[1].device.found && MPUs[1].device.ready);
+		if(!available_sensors[1]) senslog("MPU '1' is not available!");
+	}
+	taskEXIT_CRITICAL(&myMutex);
 
-    available_sensors[1] = (MPUs[1].device.found && MPUs[1].device.ready);
-    if(!available_sensors[1]) senslog("MPU '1' is not available!");
-
-    for(int iter = 0; iter < 1000; iter++) {
-
+	for(int iter = 0; iter < 1000; iter++) {
         // reading:
         // 75 us not 32b aligned, non DMA capable mem
         // 69 us 32b aligned, DMA capable mem

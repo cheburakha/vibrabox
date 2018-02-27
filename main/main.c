@@ -33,8 +33,7 @@ typedef struct {
 	SETTINGS_STRUCT SETTINGS;
 	// FreeRTOS tasks and queue management
 	QueueHandle_t measuresQueue,
-				  datablockQueue,
-				  sendFilesQueue;
+				  datablockQueue;
 	BaseType_t 	xReturnedKiloTask,// returned while task creating
 				xReturnedFFTTask,
 				xReturnedSDTask,
@@ -45,8 +44,11 @@ typedef struct {
 				 xHTTPTask;	// task for prepared file sending
 	// Connection handlers
 	EventGroupHandle_t wifi_event_group;	// Wi-Fi stack handling
+	EventGroupHandle_t sntp_event_group;	// SNTP time getting
 	// Attached sensors devices
 	MPU_STRUCT MPUs[3];
+	// Sensors directory
+	char SENSORS_SUBDIRECTORY[255];
 } VIBRABOX_STRUCT;
 
 // Measures handler structure plus timestamps
@@ -78,10 +80,6 @@ typedef struct {
 // FFT frequency setting and buffer variables
 #define MEASUREMENT_FREQ 	1000
 #define SAMPLES_COUNT 		1024	// This value MUST be a power of 2
-
-#define SENSORS_SUBDIRECTORY 	"sensors"
-#define FILE_EXTENSION 			".txt"
-#define FILE_SIZE_LIMIT 		1 * 1024 * 1024	// 10 megabytes
 
 // Spawn device's global object
 VIBRABOX_STRUCT BOX;
@@ -140,6 +138,7 @@ static void KiloTask(void *pvParam) {
 		mpu_data.stamp_start = whatCurrentMilliTimeIs();
 		mpu_read_data(BOX.MPUs, mpu_data.accelerobuf[0], mpu_data.accelerobuf[1]);	// form 1kHz x 1sec of triple-axis acceleration data
 		mpu_data.stamp_end = whatCurrentMilliTimeIs();
+
         // Send measurements data to calculate over it
 		if(!xQueueSend(BOX.measuresQueue, &mpu_data, 1000)) systemlog_warn("Failed to insert data into [measures] queue for 1000 seconds!\n");
 	}
@@ -185,64 +184,100 @@ static void FFTTask(void* pvParam) {
 
 static void SDTask(void *pvParam) {
 	DATABLOCK_STRUCT blk;		// ~ 4348+ bytes
-	FILE_STRUCT working_file;	// ~ 1280 bytes
+	FILE_STRUCT working_file;	// ~ 1024 bytes
+	char bufpath[255];			// ~ 1020 bytes
 	// total must be allocated 7kb+ for that task
-	while (true) {
-		if( !sd_card_is_mounted() ) {// check SD card presence exlicitly
-			systemlog_warn("SD card is not installed!");
-			vTaskDelay(5000 / portTICK_PERIOD_MS);
-			continue;
-		}
-		if(xQueueReceive(BOX.datablockQueue, &blk, 5000)) {
-			// Creating current file
-			snprintf(working_file.name, sizeof(working_file.name), "%s%s", getDateByMask(), FILE_EXTENSION);
-			snprintf(working_file.path, sizeof(working_file.path), "%s/%s/%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN, SENSORS_SUBDIRECTORY, working_file.name);
-			if( !sd_file_exists(working_file.path) ) sd_file_create(working_file.path);
-			int current_size = sd_file_size_fp(working_file.path);
-			if(current_size < FILE_SIZE_LIMIT) {
-				systemlog("Opening file [%s] with size [%d] ...\n", working_file.path, current_size);
 
-				working_file.stream = sd_file_open(working_file.path, "a");	// append mode
-				sd_file_append(
-					working_file.stream,
-					"{\"dv\":%s,\"ts\":%.3Lf,\"te\":%.3Lf,\"fr\":%d,\"md\":%.2f, \"dt\":[%.2f",
-					blk.sensor_device, blk.stamp_start, blk.stamp_end, blk.frequency, blk.mean_fft
-				);
-				// pick a half of FFT output
-				for(int iter = 1; iter < COUNT(blk.data) / 2; iter++) sd_file_append(working_file.stream, ",%.2f", blk.data[iter]);
-				sd_file_append(working_file.stream, "]},\r\n");
-				sd_file_close(working_file.stream);
+	// Check SD card presence exlicitly
+	if( sd_card_is_mounted() ) {
+		int64_t SDCAPACITY = sd_card_total_size();
 
-				// sd_file_delete(working_file.path);
-			} else {
-				systemlog_warn("Current file is too big, size is: [%d] ...", current_size);
-				// Send ready files to post them to the server via http
-				if(!xQueueSend(BOX.sendFilesQueue, &working_file, 1000)) systemlog_warn("Failed to insert data into [files] queue for 1000 seconds!\n");
+		// Run task all the time
+		while (true) {
+			// Check if remaining space is not less than 500mb
+			if( SDCAPACITY - sd_directory_size(SD_BASE_ROOT) <= SD_FREESPACE_OFFSET ) {
+				systemlog("Too few space remains on SD card, clearing files that have been already sent ...\n");
+				sd_files_delete_by_mask(BOX.SENSORS_SUBDIRECTORY, ".sent");
+				vTaskDelay(200 / portTICK_PERIOD_MS);
+				continue;
 			}
-		} else {
-			systemlog_warn("Failed to receive data from [datablock] queue within 5000 ms!");
+			// Creating current file
+			snprintf(working_file.path, sizeof(working_file.path), "%s/%lld", BOX.SENSORS_SUBDIRECTORY, (long long) whatCurrentMilliTimeIs() );
+			systemlog("Creating new file [%s] ...", working_file.path);
+			if( !sd_file_exist(working_file.path) ) sd_file_create(working_file.path);
+			working_file.stream = sd_file_open(working_file.path, "a");	// open file with append mode
+			// Add device SN stamp as commentary into first line
+			sd_file_append(working_file.stream, "/*%s*/\r\n", BOX.SETTINGS.SN);
+			// Add array's opening bracket
+			sd_file_append(working_file.stream, "[\r\n");
+			// Start receiving data - put JSON's objects as array items
+			int failcounter = 10;	// loop safety
+			while( working_file.stream && failcounter > 0 ) {
+				if(xQueueReceive(BOX.datablockQueue, &blk, 5000)) {
+					failcounter = 10;
+					// ADD NEW DATA TO FILE
+					sd_file_append(
+						working_file.stream,
+						"{\"dv\":%s,\"ts\":%.3Lf,\"te\":%.3Lf,\"fr\":%d,\"md\":%.2f,\"dt\":[%.2f",
+						blk.sensor_device, blk.stamp_start, blk.stamp_end, blk.frequency, blk.mean_fft, blk.data[0]
+					);
+					for(int iter = 1; iter < COUNT(blk.data) / 2; iter++) sd_file_append(working_file.stream, ",%.2f", blk.data[iter]);	// pick a half of FFT output
+					sd_file_append(working_file.stream, "]}");
+					// Calculate file's size
+					int64_t filesize = sd_file_size_stream(working_file.stream);
+					systemlog("Appended to file [%s], size is [%lld]", working_file.path, filesize);
+					// Check if file's size is less than limitation
+					if( filesize < FILE_SIZE_LIMIT ) {	// continue to add JSON's objects
+						sd_file_append(working_file.stream, ",\r\n");
+					} else {	// Stop adding new data if file is full - switch to newer one
+						sd_file_append(working_file.stream, "\r\n");
+						break;
+					}
+				} else {
+					failcounter--;
+					systemlog_warn("Failed to receive data from [datablock] queue within 5000 ms!");
+				}
+			}
+			systemlog_warn("Current file is too big, closing ...");
+			// Add array's closing bracket
+			sd_file_append(working_file.stream, "]\r\n");
+			sd_file_close(working_file.stream);
+			snprintf(bufpath, sizeof(bufpath), "%s_%lld.saved", working_file.path, (long long) whatCurrentMilliTimeIs() );
+			sd_file_rename(working_file.path, bufpath);
 		}
 	}
+
 	// Finish task
 	BOX.xSDTask = NULL;	// null the task handler
 	vTaskDelete(NULL);	// task closes itself
 }
 
 static void HTTPTask(void *pvParam) {
-	FILE_STRUCT passed_file;	// ~ 1280 bytes
+	FILE_STRUCT working_file;	// ~ 1024 bytes
+
 	while (true) {
-		if(xQueueReceive(BOX.sendFilesQueue, &passed_file, 5000)) {
-			// Wait for the callback to set the CONNECTED_BIT in the event group
+		// Find first occurence file by ".saved" extension
+		sd_find_file_by_extension(BOX.SENSORS_SUBDIRECTORY, ".saved", working_file.path);
+		// If any file found
+		if( strlen(working_file.path) ) {
+			systemlog("Starting to send file [%s] ...", working_file.path);
+
+			// Wait for the WiFi to be connected
 			xEventGroupWaitBits( BOX.wifi_event_group, CONNECTED_BIT, false, true, portMAX_DELAY );
-			systemlog("Network is present ...");
 
-			sendTextFileViaHTTP(HTTP_ADDRESS, HTTP_PORT, &passed_file);
-
-			systemlog_ramleft();
+			// Send that file to backend and rename it's extension if sending is successful
+			if( sendTextFileViaHTTP(HTTP_ADDRESS, HTTP_PORT, &working_file) ) {
+				systemlog("File [%s] is sent!", working_file.path);
+				char bufpath[255];
+				snprintf(bufpath, sizeof(bufpath), "%s.sent", working_file.path );
+				sd_file_rename(working_file.path, bufpath);
+			}
 		} else {
-			systemlog_warn("Failed to receive data from [files] queue within 5000 ms!");
+			systemlog_warn("No saved files present - awaiting for 30s ...");
+			vTaskDelay(30000 / portTICK_PERIOD_MS);
 		}
 	}
+
 	// Finish task
 	BOX.xHTTPTask = NULL;	// null the task handler
 	vTaskDelete(NULL);		// task closes itself
@@ -257,7 +292,7 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 		case SYSTEM_EVENT_STA_GOT_IP:
 			xEventGroupSetBits(BOX.wifi_event_group, CONNECTED_BIT);
 			systemlog_success("Wi-Fi connected\n");
-			initTimeSystem(BOX.wifi_event_group); // start RTC with SNTP sync - will be performed only after Wi-Fi connection
+			initTimeSystem(&BOX.wifi_event_group, &BOX.sntp_event_group); // start RTC with SNTP sync - will be performed only after Wi-Fi connection
 			break;
 		case SYSTEM_EVENT_STA_DISCONNECTED:
 			systemlog_warn("Wi-Fi disconnected!\n");
@@ -308,11 +343,10 @@ void initFileStorage() {
 		// Subroot for current device based on it's GUID-made SN
 		char path[255];	// 4 * 255 bytes
 		snprintf(path, sizeof(path), "%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN);
-		if( !sd_directory_exists(path) ) sd_directory_create(path);
+		if( !sd_directory_exist(path) ) sd_directory_create(path);
 		// Sensors directory inside device's subroot
-		snprintf(path, sizeof(path), "%s/%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN, SENSORS_SUBDIRECTORY);
-		if( !sd_directory_exists(path) ) sd_directory_create(path);
-
+		snprintf(BOX.SENSORS_SUBDIRECTORY, sizeof(BOX.SENSORS_SUBDIRECTORY), "%s/%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN, SENSORS_DIRNAME);
+		if( !sd_directory_exist(BOX.SENSORS_SUBDIRECTORY) ) sd_directory_create(BOX.SENSORS_SUBDIRECTORY);
 	} else {
 		systemlog_error("SD card is not found!\n");
 	}
@@ -340,6 +374,7 @@ void rebootSystem() {
 void initNetwork() {
 	tcpip_adapter_init();
 	BOX.wifi_event_group = xEventGroupCreate();
+	BOX.sntp_event_group = xEventGroupCreate();
 	ESP_ERROR_CHECK(esp_event_loop_init(wifi_event_handler, NULL));
 	wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
 	ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -364,30 +399,25 @@ void initNetwork() {
 	ESP_ERROR_CHECK(esp_wifi_start());
 }
 
+// Create FreeRTOS tasks and stack em at system schelduler
 void initApp() {
 	// Create queues with 1 almost always free place for buffering (while CPU is being overheaded for specific task)
 	BOX.measuresQueue 	= xQueueCreate(2, sizeof(MEASURE_STRUCT));	// ~ 2 x 8020+ bytes
 	BOX.datablockQueue 	= xQueueCreate(2, sizeof(DATABLOCK_STRUCT));// ~ 2 x 4348+ bytes
-	BOX.sendFilesQueue 	= xQueueCreate(5, sizeof(FILE_STRUCT));		// ~ 5 x 1280+ bytes
+
+	// Wait for SNTP to obtain time - otherwise timestamps would be taken from two last centuries
+	xEventGroupWaitBits(BOX.sntp_event_group, CONNECTED_BIT, false, true, portMAX_DELAY);
+
 	// Init FreeRTOS task variables
 	int kiloWORDsize = 1024;// in bytes
-	BOX.xReturnedKiloTask 	= xTaskCreate(&KiloTask, "KiloTask", 10 * kiloWORDsize, NULL, 7, BOX.xKiloTask);
-	BOX.xReturnedFFTTask	= xTaskCreate(&FFTTask, "FFTTask", 22 * kiloWORDsize, NULL, 5, BOX.xFFTTask);
-	BOX.xReturnedSDTask 	= xTaskCreate(&SDTask, "SDTask", 8 * kiloWORDsize, NULL, 5, BOX.xSDTask);
-	BOX.xReturnedHTTPTask 	= xTaskCreate(&HTTPTask, "HTTPTask", 20 * kiloWORDsize, NULL, 4, BOX.xHTTPTask);
-}
-
-void printCompilerTypesInfo() {
-	printf("Size of [int] is: %d\n", 	(int) sizeof(int) );
-	printf("Size of [float] is: %d\n", 	(int) sizeof(float) );
-	printf("Size of [char] is: %d\n", 	(int) sizeof(char) );
-	printf("Size of [file stream pointer] is: %d\n", (int) sizeof(FILE*) );
+	BOX.xReturnedKiloTask	= xTaskCreatePinnedToCore(&KiloTask, "KiloTask", 10 * kiloWORDsize, NULL, 9, BOX.xKiloTask, 1);	// spawn on second core
+	BOX.xReturnedFFTTask	= xTaskCreatePinnedToCore(&FFTTask, "FFTTask", 22 * kiloWORDsize, NULL, 5, BOX.xFFTTask, 1);
+	BOX.xReturnedSDTask 	= xTaskCreatePinnedToCore(&SDTask, "SDTask", 9 * kiloWORDsize, NULL, 5, BOX.xSDTask, 1);
+	BOX.xReturnedHTTPTask 	= xTaskCreatePinnedToCore(&HTTPTask, "HTTPTask", 22 * kiloWORDsize, NULL, 4, BOX.xHTTPTask, 0);
 }
 
 // Main APP enter point
 void app_main() {
-	vTaskDelay(5000 / portTICK_PERIOD_MS);
-
 	// Init flash, get device ID, check stats, init SD card
 	initSystem();
 	// Start network stack

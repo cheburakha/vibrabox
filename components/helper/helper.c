@@ -84,69 +84,9 @@ int StringlibPackArrayIntoField(char* outstring, int buflen, float* array, int a
     return written;
 }
 
-// static void tcp_cycle_task(void *pvParam) {
-// 	// Wait to be connected to wi-fi
-// 	EventGroupHandle_t connect_event_group = (EventGroupHandle_t* ) pvParam;
-//
-// 	static char send_msg[1000];
-// 	send_msg[0] = 0;
-//
-// 	struct sockaddr_in tcpServerAddr;
-// 	tcpServerAddr.sin_addr.s_addr = inet_addr(SETTINGS_HOST_IP);
-// 	tcpServerAddr.sin_family = AF_INET;
-// 	tcpServerAddr.sin_port = htons(SETTINGS_SERVER_TCP_PORT);
-// 	int s;
-//
-// 	// Receiving variables
-// 	// int r;
-// 	// char recv_buf[64];
-//
-// 	// Do connect and start sending while connecting - otherwise attemp connecting again
-// 	while(true) {
-// 		// Connecting
-// 		while(true) {
-// 			xEventGroupWaitBits(connect_event_group, CONNECTED_BIT, false, true, portMAX_DELAY);
-//
-// 			s = socket(AF_INET, SOCK_STREAM, 0);
-// 			if(s < 0) {
-// 				printf("... Failed to allocate socket!\n");
-// 				vTaskDelay(1000 / portTICK_RATE_MS);
-// 				continue;
-// 			} else {
-// 				printf("... socket allocated\n");
-// 			}
-// 			if(connect(s, (struct sockaddr *)&tcpServerAddr, sizeof(tcpServerAddr)) != 0) {
-// 				printf("... socket connect failed errno=%d \n", errno);
-// 				close(s);
-// 				vTaskDelay(4000 / portTICK_RATE_MS);
-// 				continue;
-// 			} else {
-// 				printf("... connected\n");
-// 				break;
-// 			}
-// 		}
-// 		// Connected
-// 		while(true) {
-// 			// Send ready message
-// 			if( write(s , send_msg , strlen(send_msg)) < 0) {
-// 				printf("... Send failed, awaiting ...\n");
-// 				vTaskDelay(4000 / portTICK_RATE_MS);
-// 				break;	// stop sending - reconnect
-// 			} else {
-// 				printf("... message send success!\n");
-// 			}
-// 			// Response awaiting from the server
-// 			// do {
-// 			//	 bzero(recv_buf, sizeof(recv_buf));
-// 			//	 r = read(s, recv_buf, sizeof(recv_buf)-1);
-// 			//	 for(int i = 0; i < r; i++) {
-// 			//		 putchar(recv_buf[i]);
-// 			//	 }
-// 			// } while(r > 0);
-// 			// printf("... done reading from socket. Last read return=%d errno=%d\r\n", r, errno);
-// 		}
-// 		// Close connection
-// 		close(s);
-// 	}
-// 	vTaskDelete(NULL);
-// }
+void printCompilerTypesInfo() {
+	printf("Size of [int] is: %d\n", 	(int) sizeof(int) );
+	printf("Size of [float] is: %d\n", 	(int) sizeof(float) );
+	printf("Size of [char] is: %d\n", 	(int) sizeof(char) );
+	printf("Size of [file stream pointer] is: %d\n", (int) sizeof(FILE*) );
+}

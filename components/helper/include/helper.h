@@ -40,7 +40,9 @@
     void deviceInfo();
     void deviceRestart();
 
+	void printCompilerTypesInfo();
+
     char* StringlibGeneratePseudoGUID();
     int StringlibPackArrayIntoField();
-	
+
 #endif

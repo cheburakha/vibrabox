@@ -15,15 +15,9 @@ struct tm timeinfo = { 0 };
 char strftime_buf[64];
 long long ticks_when_synced = 0;
 
-static bool timeIsSynced = false;
-
 long long whatTicksSinceStart() {
 	long long start_ticks = xTaskGetTickCount();
 	return start_ticks;
-}
-
-bool timeIsSNTPready() {
-	return timeIsSynced;
 }
 
 // Switch timezone and gain localtime structure
@@ -72,13 +66,11 @@ char* getDateByMask(/* char* mask */) {
 }
 
 // Load current time from SNTP server when connected to wi-fi network
-void initTimeSystem(EventGroupHandle_t* wifi_events) {
-	if(timeIsSynced) return;
-
+void initTimeSystem(EventGroupHandle_t* wifi_events, EventGroupHandle_t* sntp_events) {
 	int sntp_attemp = 0;
 
 	// Wait to be connected to wi-fi
-	xEventGroupWaitBits(wifi_events, CONNECTED_BIT, false, true, portMAX_DELAY);
+	xEventGroupWaitBits(*wifi_events, CONNECTED_BIT, false, true, portMAX_DELAY);
 
 	printf("Initializing SNTP..\n");
 	sntp_setoperatingmode(SNTP_OPMODE_POLL);
@@ -98,5 +90,6 @@ void initTimeSystem(EventGroupHandle_t* wifi_events) {
 	printf("Time gained! No TZ specified\n");
 	printf("Unix rawtime is: %ld\n", unixtime_now);
 	printf("Today is: %s\n", getDateByMask());
-	timeIsSynced = true;
+
+	xEventGroupSetBits(*sntp_events, CONNECTED_BIT);
 }

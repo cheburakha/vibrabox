@@ -33,19 +33,7 @@ const struct addrinfo hints = {
 };
 
 
-static const char *GET_REQUEST = "GET " WEB_FULL_URL " HTTP/1.0\r\n"
-	"Host: "WEB_DOMAIN"\r\n"
-	"User-Agent: esp-idf/1.0 esp32\r\n"
-	"\r\n";
-
-static const char *POST_REQUEST = "POST " WEB_FULL_URL " HTTP/1.0\r\n"
-	"Host: "WEB_DOMAIN"\r\n"
-	"User-Agent: esp-idf/1.0 esp32\r\n"
-	"name1=wololo1&name2=wololo2\r\n"
-	"\r\n";
-
-
-void sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file) {
+bool sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sending_file) {
 	struct addrinfo *res;
 	struct in_addr *addr;
 	struct timeval receiving_timeout;
@@ -58,7 +46,7 @@ void sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file) {
 	if(err != 0 || res == NULL) {
 		systemlog_error("DNS lookup failed, err=[%d] res=[%p]!", err, res);
 		vTaskDelay(1000 / portTICK_PERIOD_MS);
-		return;
+		return false;
 	}
 	addr = &((struct sockaddr_in *)res->ai_addr)->sin_addr;
 	systemlog("DNS lookup succeeded, IP is [%s] ...\n", inet_ntoa(*addr));
@@ -69,28 +57,32 @@ void sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file) {
 		systemlog_error("Failed to allocate socket!");
 		freeaddrinfo(res);
 		vTaskDelay(1000 / portTICK_PERIOD_MS);
-		return;
+		return false;
 	}
-	printf("Socket allocated ... \n");
+	vTaskDelay(20 / portTICK_PERIOD_MS);
 	if( connect(sock, res->ai_addr, res->ai_addrlen) != 0 ) {
 		printf("... socket connect failed errno=%d\n", errno);
 		close(sock);
 		freeaddrinfo(res);
 		vTaskDelay(4000 / portTICK_PERIOD_MS);
-		return;
+		return false;
 	}
 	freeaddrinfo(res);
-	systemlog("Socket connected ...\n");
+	vTaskDelay(20 / portTICK_PERIOD_MS);
+
+	char filename[64];
+	sd_extract_filename(sending_file->path, filename);
 
 	// Form a HTTP request
 	// Content-Length must be calculated before assembling the query into request string
 	int HTTP_TOTAL_CONTENT_LENGTH =
 		strlen(HTTP_CBOUND) + strlen("\r\n") +
-		strlen(HTTP_CDISP) + strlen(" ") + strlen(HTTP_CNAME) + strlen(" ") + strlen(HTTP_CFNAME) + strlen("\"") + strlen(sended_file->name) + strlen("\"") + strlen("\r\n") +
+		strlen(HTTP_CDISP) + strlen(" ") + strlen(HTTP_CNAME) + strlen(" ") + strlen(HTTP_CFNAME) + strlen("\"") + strlen(filename) + strlen("\"") + strlen("\r\n") +
 		strlen(HTTP_CTYPET) + strlen("\r\n") +
 		strlen("\r\n") +
-		sd_file_size_fp(sended_file->path) + strlen("\r\n") +
+		sd_file_size(sending_file->path) + strlen("\r\n") +
 		strlen(HTTP_CBOUND) + strlen("--\r\n");
+	vTaskDelay(20 / portTICK_PERIOD_MS);
 	// Compose the headers for HTTP request (POST-request with a multipart-form upload)
 	char HTTP_REQUEST[2000];
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s http://%s/ %s\r\n", HTTP_TYPE, address, HTTP_PROTO);
@@ -102,36 +94,38 @@ void sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file) {
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "\r\n");
 
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_CBOUND);
-	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s %s\"%s\"\r\n", HTTP_CDISP, HTTP_CNAME, HTTP_CFNAME, sended_file->name);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s %s\"%s\"\r\n", HTTP_CDISP, HTTP_CNAME, HTTP_CFNAME, filename);
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_CTYPET);
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "\r\n");
+
 	// Send headers
 	if( write(sock, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
 		systemlog_error("Headers send via socket failed!");
 		close(sock);
 		vTaskDelay(3000 / portTICK_PERIOD_MS);
-		return;
+		return false;
 	}
-	systemlog("Headers send via socket success ...\n");
+	vTaskDelay(20 / portTICK_PERIOD_MS);
 
 	char buffer[512];
 	size_t freadlen;
-	sended_file->stream = sd_file_open(sended_file->path, "r");	// read mode
-	if(sended_file->stream) {
-		while (true) {
-		    freadlen = fread(buffer, 1, sizeof(buffer), sended_file->stream);
+	sending_file->stream = sd_file_open(sending_file->path, "r");	// read mode
+	if(sending_file->stream) {
+		while(true) {
+		    freadlen = fread(buffer, 1, sizeof(buffer), sending_file->stream);
 		    if (freadlen < 1) {
-		        if (!feof(sended_file->stream)) systemlog_error("Unexpected end of file reading!");
+		        if (!feof(sending_file->stream)) systemlog_error("Unexpected end of file reading!");
 		        break;
 		    }
+			vTaskDelay(3 / portTICK_PERIOD_MS);
 		    if( write(sock, buffer, freadlen) < 0 ) {
 				systemlog_error("File part send via socket failed!");
 				close(sock);
 				vTaskDelay(3000 / portTICK_PERIOD_MS);
-				return;
+				return false;
 			}
 		}
-		sd_file_close(sended_file->stream);
+		sd_file_close(sending_file->stream);
 	}
 
     // Send contents of file
@@ -140,9 +134,9 @@ void sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file) {
 		systemlog_error("Content send via socket failed!");
 		close(sock);
 		vTaskDelay(3000 / portTICK_PERIOD_MS);
-		return;
+		return false;
 	}
-	systemlog("Ending send via socket success ...\n");
+	vTaskDelay(20 / portTICK_PERIOD_MS);
 
 	receiving_timeout.tv_sec = 5;
 	receiving_timeout.tv_usec = 0;
@@ -150,11 +144,12 @@ void sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file) {
 		systemlog_error("Failed to set socket receiving timeout!");
 		close(sock);
 		vTaskDelay(4000 / portTICK_PERIOD_MS);
-		return;
+		return false;
 	}
-	systemlog("Socket receiving timeout setting success ...\n");
+	vTaskDelay(20 / portTICK_PERIOD_MS);
 
 	// Read HTTP response
+	bool received = false;
 	do {
 		bzero(recv_buf, sizeof(recv_buf));
 		r = read(sock, recv_buf, sizeof(recv_buf)-1);
@@ -163,4 +158,8 @@ void sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file) {
 	} while(r > 0);
 	close(sock);
 	systemlog_success("Done reading from socket ... Last read return=[%d] errno=[%d]\r\n", r, errno);
+
+	received = true;
+
+	return received;
 }
