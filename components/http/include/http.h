@@ -3,6 +3,6 @@
 #ifndef HTTP_H_
     #define HTTP_H_
 
-	bool sendTextFileViaHTTP(char* address, char* port, FILE_STRUCT* sended_file);
+	bool HTTP_SendTextFile(char* domain, char* upload_route, char* port, FILE_STRUCT* sending_file);
 
 #endif

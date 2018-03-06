@@ -144,7 +144,7 @@ esp_err_t mpu_free(MPU_DEVICE_STRUCT* mpu) {
 
     ret = spi_bus_remove_device(mpu->spi_device);
     assert(ret == ESP_OK);
-    if(ret == ESP_OK) senslog("MPU9255 deleted from bus");
+    if(ret == ESP_OK) senslog("MPU9255 released from bus");
     mpu->ready = false;
     mpu->found = false;
 
@@ -264,10 +264,10 @@ void mpu_read_data(MPU_STRUCT* MPUs, float* dest_array_1, float* dest_array_2) {
 	taskENTER_CRITICAL(&myMutex);
 	{
 		available_sensors[0] = (MPUs[0].device.found && MPUs[0].device.ready);
-		if(!available_sensors[0]) senslog("MPU '0' is not available!");
+		// if(!available_sensors[0]) senslog("MPU '0' is not available!");
 
 		available_sensors[1] = (MPUs[1].device.found && MPUs[1].device.ready);
-		if(!available_sensors[1]) senslog("MPU '1' is not available!");
+		// if(!available_sensors[1]) senslog("MPU '1' is not available!");
 	}
 	taskEXIT_CRITICAL(&myMutex);
 

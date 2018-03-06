@@ -32,10 +32,12 @@
 
 	void sd_extract_filename(char* fullpath, char* dst_name);
 	void sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name);
+	void sd_get_value_by_key(char* path, const char* key, char* valueholder);
 
 	bool sd_file_exist(char* path);
-	int sd_file_size(char* path);
-	int sd_file_size_stream(FILE* filestream);
+	int64_t sd_file_size(char* path);
+	int64_t sd_file_size_stream(FILE* filestream);
+	int64_t sd_file_size_fseek(FILE* filestream);
 	FILE* sd_file_open(char* filepath_name, char* mode);
 	bool sd_file_close(FILE* file);
 	bool sd_file_create(char* filepath_name);

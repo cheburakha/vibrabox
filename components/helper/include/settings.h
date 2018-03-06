@@ -2,7 +2,7 @@
     #define SETTINGS_H_
 
 	// Connection settings
-	#define DEFAULT_WIFI_SSID "TheCisco3000"
+	#define DEFAULT_WIFI_SSID "mr3020"
 	#define DEFAULT_WIFI_PASS "k034782k"
 	// SNTP settings
 	#define DEFAULT_SNTP_HOST "pool.ntp.org"
@@ -12,15 +12,15 @@
 	#define FILE_EXTENSION 		".txt"
 	#define FILE_SIZE_LIMIT 	1 * 1024 * 1024		// 1 megabyte
 	#define SD_FREESPACE_OFFSET	500 * 1024 * 1024	// 500 megabytes
-	// Sending settings
-	#define HTTP_ADDRESS "cheburakha.ru"
-	#define HTTP_PORT 	 "80"
 
     typedef struct {
     	char SN[41];			// device's unique serial number string
-    	char WIFI_SSID[64];
+    	char WIFI_SSID[32];
     	char WIFI_PASS[64];
-    	char SERVER_URL[255];
+    	char HTTP_DOMAIN[64];
+		char HTTP_ROUTE[64];
+		char HTTP_PORT[6];
+		char DESCRIPTION[64];
     } SETTINGS_STRUCT;
 
 #endif

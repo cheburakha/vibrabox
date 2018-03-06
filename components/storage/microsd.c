@@ -221,6 +221,30 @@ void sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
 }
 
 //
+void sd_get_value_by_key(char* path, const char* key, char* valueholder) {
+	// Open file by it's passed path
+	FILE* filestream = sd_file_open(path, "r");
+	if(filestream == NULL) return;
+	valueholder[0] = '\0';	// clear passed string holder
+	// Read file line-by-line until the end of a file
+	char readvalue[64];
+	while ( EOF != fscanf(filestream, "%64s[^\n]\n", readvalue) ) {
+		// Observe line and find if it consists of needed key
+		char* key_pos 	  = strstr(readvalue, key);
+		char* divider_pos = strstr(readvalue, ":");	// or "$" as most uncommon symbol
+		// If line string starts with key and string has divider symbol
+		if( key_pos == readvalue && divider_pos != NULL ) {
+			// Delete carriage return symbol if present
+			char* clrf_pos = strstr(readvalue, "\r");
+			if(clrf_pos != NULL) *clrf_pos = '\0';
+			strcpy(valueholder, divider_pos+1);
+			break;
+		}
+    }
+	// Close opened filestream
+	sd_file_close(filestream);
+}
+//
 int sd_directory_files_count(char* path) {
 	int count = 0;
 	DIR* directory = opendir(path);
@@ -278,20 +302,29 @@ bool sd_file_close(FILE* filestream) {
 // Calculates the size of a file by it's path
 // - args: filepath string
 // -- return: bytes size
-int sd_file_size(char* path) {
+int64_t sd_file_size(char* path) {
 	struct stat st;
 	stat(path, &st);
-	return ((int) st.st_size);	// cast off_t to int
+	return ((int64_t) st.st_size);	// cast off_t to int
 }
 
 // Calculates the size of an opened file
 // - args: filestream pointer
 // -- return: bytes size
-int sd_file_size_stream(FILE* filestream) {
-	if( !sd_check_filestream(filestream) ) return -1;
+int64_t sd_file_size_stream(FILE* filestream) {
+	if( !sd_check_filestream(filestream) ) return 0;
 	struct stat st;
 	fstat( fileno(filestream), &st );
-	return ((int) st.st_size);	// cast off_t to int
+	return ((int64_t) st.st_size);	// cast off_t to int
+}
+
+// Calculates the size of an opened file using fseek method
+int64_t sd_file_size_fseek(FILE* filestream) {
+	if( !sd_check_filestream(filestream) ) return 0;
+	fseek(filestream, 0, SEEK_END);
+	int64_t filesize = ftell(filestream);
+	fseek(filestream, 0, SEEK_SET);
+	return filesize;
 }
 
 // Create an empty file if doesn't exist - otherwise just opens/closes

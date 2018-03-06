@@ -24,8 +24,11 @@
 #include "extended_math.h"
 #include "MPU9255.h"
 #include "arduinoFFT.h"
-#include "fixedFFT.h"
+#include "miniz.h"
 
+
+// Production proof
+#define YASHA "LUCSHE BI DELALI NA RASPBERRY"
 
 // Whole device's common object
 typedef struct {
@@ -254,6 +257,7 @@ static void SDTask(void *pvParam) {
 
 static void HTTPTask(void *pvParam) {
 	FILE_STRUCT working_file;	// ~ 1024 bytes
+	char bufpath[255];			// ~ 1020 bytes
 
 	while (true) {
 		// Find first occurence file by ".saved" extension
@@ -266,15 +270,14 @@ static void HTTPTask(void *pvParam) {
 			xEventGroupWaitBits( BOX.wifi_event_group, CONNECTED_BIT, false, true, portMAX_DELAY );
 
 			// Send that file to backend and rename it's extension if sending is successful
-			if( sendTextFileViaHTTP(HTTP_ADDRESS, HTTP_PORT, &working_file) ) {
+			if( HTTP_SendTextFile(BOX.SETTINGS.HTTP_DOMAIN, BOX.SETTINGS.HTTP_ROUTE, BOX.SETTINGS.HTTP_PORT, &working_file) ) {
 				systemlog("File [%s] is sent!", working_file.path);
-				char bufpath[255];
 				snprintf(bufpath, sizeof(bufpath), "%s.sent", working_file.path );
 				sd_file_rename(working_file.path, bufpath);
 			}
 		} else {
-			systemlog_warn("No saved files present - awaiting for 30s ...");
-			vTaskDelay(30000 / portTICK_PERIOD_MS);
+			systemlog_warn("No saved files present - awaiting for 20s ...");
+			vTaskDelay(20000 / portTICK_PERIOD_MS);
 		}
 	}
 
@@ -295,7 +298,7 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 			initTimeSystem(&BOX.wifi_event_group, &BOX.sntp_event_group); // start RTC with SNTP sync - will be performed only after Wi-Fi connection
 			break;
 		case SYSTEM_EVENT_STA_DISCONNECTED:
-			systemlog_warn("Wi-Fi disconnected!\n");
+			systemlog_warn("Wi-Fi unconnected!\n");
 			/* This is a workaround as ESP32 WiFi libs don't currently auto-reassociate. */
 			esp_wifi_connect();
 			xEventGroupClearBits(BOX.wifi_event_group, CONNECTED_BIT);
@@ -304,6 +307,14 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 			break;
 	}
 	return ESP_OK;
+}
+
+void initFileStorage() {
+	if( sd_init() ) {	// ! MICROSD LIB USES HSPI !
+		systemlog_success("SD card is installed\n");
+	} else {
+		systemlog_error("SD card is not found!\n");
+	}
 }
 
 void obtainSettings() {
@@ -316,10 +327,40 @@ void obtainSettings() {
 	}
 	systemlog("Device serial number is: %s\n", BOX.SETTINGS.SN);
 
-	// Network settings
-	snprintf(BOX.SETTINGS.WIFI_SSID, sizeof(BOX.SETTINGS.WIFI_SSID), "%s", DEFAULT_WIFI_SSID);
-	snprintf(BOX.SETTINGS.WIFI_PASS, sizeof(BOX.SETTINGS.WIFI_SSID), "%s", DEFAULT_WIFI_PASS);
-	systemlog("WIFI SSID:[%s] and PASS:[%s]\n", BOX.SETTINGS.WIFI_SSID, BOX.SETTINGS.WIFI_PASS);
+	// Find config file at SD ROOT
+	if( sd_card_is_mounted() ) {
+		// Mountpoint root of VFS is "/sdcard/"
+		char path[255];	// 4 * 255 bytes
+
+		// Subroot for current device based on it's GUID-made SN
+		snprintf(path, sizeof(path), "%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN);
+		if( !sd_directory_exist(path) ) sd_directory_create(path);
+
+		// Sensors directory inside device's subroot
+		snprintf(BOX.SENSORS_SUBDIRECTORY, sizeof(BOX.SENSORS_SUBDIRECTORY), "%s/%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN, SENSORS_DIRNAME);
+		if( !sd_directory_exist(BOX.SENSORS_SUBDIRECTORY) ) sd_directory_create(BOX.SENSORS_SUBDIRECTORY);
+
+		FILE_STRUCT working_file;	// ~ 1024 bytes
+		sd_find_file_by_extension(SD_BASE_ROOT, ".cfg", working_file.path);
+
+		// If any settings file is present
+		if( strlen(working_file.path) ) {
+			systemlog_success("Config file is present");
+			// Wi-Fi settings
+			sd_get_value_by_key(working_file.path, "ssid", BOX.SETTINGS.WIFI_SSID);
+			sd_get_value_by_key(working_file.path, "pass", BOX.SETTINGS.WIFI_PASS);
+			// HTTP posting settings
+			sd_get_value_by_key(working_file.path, "http_domain", BOX.SETTINGS.HTTP_DOMAIN);
+			sd_get_value_by_key(working_file.path, "http_route",  BOX.SETTINGS.HTTP_ROUTE);
+			sd_get_value_by_key(working_file.path, "http_port",   BOX.SETTINGS.HTTP_PORT);
+			// Other
+			sd_get_value_by_key(working_file.path, "description", BOX.SETTINGS.DESCRIPTION);
+		} else {
+			systemlog_warn("No config file on SD!");
+		}
+
+	}
+
 }
 
 void startSensors() {
@@ -335,33 +376,15 @@ void startSensors() {
 	BOX.MPUs[1].device = mpu_init(VSPI_HOST, GPIO_NUM_23);
 }
 
-void initFileStorage() {
-	if( sd_init() ) {	// ! MICROSD LIB USES HSPI !
-		systemlog_success("SD card is installed\n");
-		// Path in APP shall be as "_devicesn_/sensors/2018212.txt"
-		// But _INSIDE_ SDCARD Virtual FS LIB it will be as "/sdcard/_devicesn_/sensors/2018212.txt"
-		// Subroot for current device based on it's GUID-made SN
-		char path[255];	// 4 * 255 bytes
-		snprintf(path, sizeof(path), "%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN);
-		if( !sd_directory_exist(path) ) sd_directory_create(path);
-		// Sensors directory inside device's subroot
-		snprintf(BOX.SENSORS_SUBDIRECTORY, sizeof(BOX.SENSORS_SUBDIRECTORY), "%s/%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN, SENSORS_DIRNAME);
-		if( !sd_directory_exist(BOX.SENSORS_SUBDIRECTORY) ) sd_directory_create(BOX.SENSORS_SUBDIRECTORY);
-	} else {
-		systemlog_error("SD card is not found!\n");
-	}
-}
-
 void initSystem() {
 	// Start Non-Volatile Storage stack
 	NVSInit();	// ! Call NVS flash init before TCP/IP stack init - TCP testing needs NVS for some purposes !
+	// SD card detection and initialization
+	initFileStorage();
 	// Set device serial number, WiFi credentials etc
 	obtainSettings();
     // Obtain connected sensors and preinit them if they are present
 	startSensors();
-	// SD card detection and initialization
-	initFileStorage();
-	systemlog_ramleft();
 }
 
 void rebootSystem() {
@@ -380,22 +403,20 @@ void initNetwork() {
 	ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 	ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
 
-	// wifi_config_t wifi_config;
-	// strcpy( (char*) wifi_config.sta.ssid, BOX.SETTINGS.WIFI_SSID );		// cast SSID char array to uint8_t array
-	// strcpy( (char*) wifi_config.sta.password, BOX.SETTINGS.WIFI_PASS );
-	//
-	// printf("Network initialization ...\n");
-	// printf("SSID is: %s, PASS is: %s\n", wifi_config.sta.ssid, wifi_config.sta.password);
-
-	wifi_config_t wifi_config = {
-		.sta = {
-			.ssid = 	DEFAULT_WIFI_SSID,
-			.password = DEFAULT_WIFI_PASS,
-		},
-	};
+	wifi_config_t wifi_config = { .sta = { .ssid = "", .password = "", }, };
+	memcpy(
+		wifi_config.sta.ssid,
+		strlen(BOX.SETTINGS.WIFI_SSID) > 0 ? (uint8_t*) BOX.SETTINGS.WIFI_SSID : (uint8_t*) DEFAULT_WIFI_SSID,	// cast char array to uint8_t array
+		sizeof(wifi_config.sta.ssid)
+	);
+	memcpy(
+		wifi_config.sta.password,
+		strlen(BOX.SETTINGS.WIFI_PASS) > 0 ? (uint8_t*) BOX.SETTINGS.WIFI_PASS : (uint8_t*) DEFAULT_WIFI_PASS,
+		sizeof(wifi_config.sta.password)
+	);
 	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 	ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
-	printf("Starting the Wi-Fi with given SSID:[%s] and password:[%s]\n", DEFAULT_WIFI_SSID, DEFAULT_WIFI_PASS);
+	printf("Starting the Wi-Fi with given SSID [%s] and password [%s]\n", wifi_config.sta.ssid, wifi_config.sta.password);
 	ESP_ERROR_CHECK(esp_wifi_start());
 }
 
@@ -408,7 +429,7 @@ void initApp() {
 	// Wait for SNTP to obtain time - otherwise timestamps would be taken from two last centuries
 	xEventGroupWaitBits(BOX.sntp_event_group, CONNECTED_BIT, false, true, portMAX_DELAY);
 
-	// Init FreeRTOS task variables
+	// Init FreeRTOS task variables in backward order
 	int kiloWORDsize = 1024;// in bytes
 	BOX.xReturnedKiloTask	= xTaskCreatePinnedToCore(&KiloTask, "KiloTask", 10 * kiloWORDsize, NULL, 9, BOX.xKiloTask, 1);	// spawn on second core
 	BOX.xReturnedFFTTask	= xTaskCreatePinnedToCore(&FFTTask, "FFTTask", 22 * kiloWORDsize, NULL, 5, BOX.xFFTTask, 1);
