@@ -9,8 +9,7 @@
 	#define DEFAULT_SNTP_RETRY_COUNT 30
 	// SD writing settings
 	#define SENSORS_DIRNAME 	"sensors"
-	#define FILE_EXTENSION 		".txt"
-	#define FILE_SIZE_LIMIT 	1 * 1024 * 1024		// 1 megabyte
+	#define FILE_SIZE_LIMIT 	256 * 1024			// 0.25 megabytes
 	#define SD_FREESPACE_OFFSET	500 * 1024 * 1024	// 500 megabytes
 
     typedef struct {
@@ -21,6 +20,7 @@
 		char HTTP_ROUTE[64];
 		char HTTP_PORT[6];
 		char DESCRIPTION[64];
+		char SENSORS_SUBDIRECTORY[255];
     } SETTINGS_STRUCT;
 
 #endif

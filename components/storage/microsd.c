@@ -231,7 +231,7 @@ void sd_get_value_by_key(char* path, const char* key, char* valueholder) {
 	while ( EOF != fscanf(filestream, "%64s[^\n]\n", readvalue) ) {
 		// Observe line and find if it consists of needed key
 		char* key_pos 	  = strstr(readvalue, key);
-		char* divider_pos = strstr(readvalue, ":");	// or "$" as most uncommon symbol
+		char* divider_pos = strstr(readvalue, "$");
 		// If line string starts with key and string has divider symbol
 		if( key_pos == readvalue && divider_pos != NULL ) {
 			// Delete carriage return symbol if present
@@ -257,32 +257,6 @@ int sd_directory_files_count(char* path) {
 	return count;
 }
 
-//
-char* sd_directory_get_list(char* path) {
-	int files_in_dir = sd_directory_files_count(path);
-
-	if(files_in_dir > 0) {
-		char** listoffiles = NULL;
-		char* orderedIds = NULL;
-		orderedIds = malloc(MAXPATH);
-		if(orderedIds != NULL) {
-			orderedIds[0] = '\0';
-			free(orderedIds);
-		}
-	}
-	return "";
-}
-
-bool sd_directory_free_list(char** list) {
-	if(list != NULL) free(list);
-	return false;
-}
-
-//
-char* sd_directory_firstfile(char* path) {
-	return "";
-}
-
 // Opens the file i/o stream by it's path and given mode (r/w/a etc)
 // - args: filepath string, file access mode
 // -- return: an opened filestream or NULL pointer if failed
@@ -305,7 +279,7 @@ bool sd_file_close(FILE* filestream) {
 int64_t sd_file_size(char* path) {
 	struct stat st;
 	stat(path, &st);
-	return ((int64_t) st.st_size);	// cast off_t to int
+	return ((int64_t) st.st_size);	// cast off_t to int64_t
 }
 
 // Calculates the size of an opened file
@@ -315,7 +289,7 @@ int64_t sd_file_size_stream(FILE* filestream) {
 	if( !sd_check_filestream(filestream) ) return 0;
 	struct stat st;
 	fstat( fileno(filestream), &st );
-	return ((int64_t) st.st_size);	// cast off_t to int
+	return ((int64_t) st.st_size);	// cast off_t to int64_t
 }
 
 // Calculates the size of an opened file using fseek method

@@ -30,6 +30,9 @@
 // Production proof
 #define YASHA "LUCSHE BI DELALI NA RASPBERRY"
 
+#define SENSOR_TYPE__MPU 	 "mpu9255"
+#define MEASURE_TYPE__ACCFFT "accfft"
+
 // Whole device's common object
 typedef struct {
 	// Device's SN, WIFI SSID/PASS etc
@@ -40,18 +43,18 @@ typedef struct {
 	BaseType_t 	xReturnedKiloTask,// returned while task creating
 				xReturnedFFTTask,
 				xReturnedSDTask,
+				xReturnedZIPTask,
 				xReturnedHTTPTask;
 	TaskHandle_t xKiloTask,	// task for measurements
 				 xFFTTask,	// task for calculations
 				 xSDTask,	// task for writing into storage
+				 xZIPTask,	// task for zip compression over saved file
 				 xHTTPTask;	// task for prepared file sending
 	// Connection handlers
 	EventGroupHandle_t wifi_event_group;	// Wi-Fi stack handling
 	EventGroupHandle_t sntp_event_group;	// SNTP time getting
 	// Attached sensors devices
 	MPU_STRUCT MPUs[3];
-	// Sensors directory
-	char SENSORS_SUBDIRECTORY[255];
 } VIBRABOX_STRUCT;
 
 // Measures handler structure plus timestamps
@@ -87,17 +90,21 @@ typedef struct {
 // Spawn device's global object
 VIBRABOX_STRUCT BOX;
 
-// static void form_diagonal() {
-// 	Vector length as dimensional diagonal for three orthogonal axis
-// 	vReal[iter] = sqrt(
-// 		(acc_buffer[iter].x * acc_buffer[iter].x) +
-// 		(acc_buffer[iter].y * acc_buffer[iter].y) +
-// 		(acc_buffer[iter].z * acc_buffer[iter].z)
-// 	);
-// }
+
 
 void FFT(MEASURE_STRUCT* measures, int mpu_number, FFT_STRUCT* fft_data) {
-	// Shift the measures array first
+	// TODO: Shift the measures array first
+	// ...
+	// TODO: Deal with diagonal from three axis
+	// ...
+	// static void form_diagonal() {
+	// 	Vector length as dimensional diagonal for three orthogonal axis
+	// 	vReal[iter] = sqrt(
+	// 		(acc_buffer[iter].x * acc_buffer[iter].x) +
+	// 		(acc_buffer[iter].y * acc_buffer[iter].y) +
+	// 		(acc_buffer[iter].z * acc_buffer[iter].z)
+	// 	);
+	// }
 
 	// Fill the real array by measurements from accelerations
 	for (int iter = 0; iter < MEASUREMENT_FREQ; iter++) {
@@ -133,7 +140,7 @@ void FFT(MEASURE_STRUCT* measures, int mpu_number, FFT_STRUCT* fft_data) {
 
 
 // Task that should grab measuring data from sensors
-static void KiloTask(void *pvParam) {
+static void KiloTask(void* pvParam) {
 	MEASURE_STRUCT mpu_data;	// ~ 8020+ bytes
     // total must be allocated 8.5kb+ for that task
 	while(true) {
@@ -169,9 +176,7 @@ static void FFTTask(void* pvParam) {
 					datablock.frequency 	= MEASUREMENT_FREQ;
 					datablock.stamp_start 	= measures_data.stamp_start;
 					datablock.stamp_end 	= measures_data.stamp_end;
-					char sensor_type[] 	= "mpu9255";
-					char measure_type[] = "accfft";
-					snprintf(datablock.sensor_device, sizeof(datablock.sensor_device), "%s_%d_%s", sensor_type, iter, measure_type);
+					snprintf(datablock.sensor_device, sizeof(datablock.sensor_device), "%s_%d_%s", SENSOR_TYPE__MPU, iter, MEASURE_TYPE__ACCFFT);
 					// Send calculated data to write it into sd card
 					if(!xQueueSend(BOX.datablockQueue, &datablock, 1000)) systemlog_warn("Failed to insert data into [datablock] queue for 1000 seconds!\n");
 				}
@@ -185,7 +190,7 @@ static void FFTTask(void* pvParam) {
 	vTaskDelete(NULL);	// task closes itself
 }
 
-static void SDTask(void *pvParam) {
+static void SDTask(void* pvParam) {
 	DATABLOCK_STRUCT blk;		// ~ 4348+ bytes
 	FILE_STRUCT working_file;	// ~ 1024 bytes
 	char bufpath[255];			// ~ 1020 bytes
@@ -194,25 +199,37 @@ static void SDTask(void *pvParam) {
 	// Check SD card presence exlicitly
 	if( sd_card_is_mounted() ) {
 		int64_t SDCAPACITY = sd_card_total_size();
+		int64_t SENSORSSIZE = sd_directory_size(SD_BASE_ROOT);
+		int64_t DELETEDCOUNT = 0;
+		int64_t CURRENTFILESIZE = 0;
 
 		// Run task all the time
 		while (true) {
 			// Check if remaining space is not less than 500mb
-			if( SDCAPACITY - sd_directory_size(SD_BASE_ROOT) <= SD_FREESPACE_OFFSET ) {
-				systemlog("Too few space remains on SD card, clearing files that have been already sent ...\n");
-				sd_files_delete_by_mask(BOX.SENSORS_SUBDIRECTORY, ".sent");
-				vTaskDelay(200 / portTICK_PERIOD_MS);
+			if( SDCAPACITY - SENSORSSIZE <= SD_FREESPACE_OFFSET ) {
+				systemlog_warn("Too few space remains on SD card, clearing files that have been already sent ...\n");
+				DELETEDCOUNT = sd_files_delete_by_mask(BOX.SETTINGS.SENSORS_SUBDIRECTORY, ".sent");
+				systemlog_warn("Deleted count is [%lld]", DELETEDCOUNT);
+				vTaskDelay(50 / portTICK_PERIOD_MS);
+				SENSORSSIZE = sd_directory_size(SD_BASE_ROOT);
+				vTaskDelay(50 / portTICK_PERIOD_MS);
 				continue;
 			}
 			// Creating current file
-			snprintf(working_file.path, sizeof(working_file.path), "%s/%lld", BOX.SENSORS_SUBDIRECTORY, (long long) whatCurrentMilliTimeIs() );
+			snprintf(working_file.path, sizeof(working_file.path), "%s/%lld", BOX.SETTINGS.SENSORS_SUBDIRECTORY, (long long) whatCurrentMilliTimeIs() );
 			systemlog("Creating new file [%s] ...", working_file.path);
-			if( !sd_file_exist(working_file.path) ) sd_file_create(working_file.path);
 			working_file.stream = sd_file_open(working_file.path, "a");	// open file with append mode
-			// Add device SN stamp as commentary into first line
-			sd_file_append(working_file.stream, "/*%s*/\r\n", BOX.SETTINGS.SN);
-			// Add array's opening bracket
-			sd_file_append(working_file.stream, "[\r\n");
+			// Add device meta info to file
+			sd_file_append(working_file.stream, "{\r\n\"meta\":{\"device_id\":\"%s\",\"device_description\":\"%s\",\"sensors\":[", BOX.SETTINGS.SN, BOX.SETTINGS.DESCRIPTION);
+			for(int iter = 0; iter < COUNT(BOX.MPUs); iter++) {
+				if(BOX.MPUs[iter].device.ready) {
+					if(iter > 0) {
+						if(BOX.MPUs[iter-1].device.ready) sd_file_append(working_file.stream, ",");
+					}
+					sd_file_append(working_file.stream, "\"%s_%d_%s\"", SENSOR_TYPE__MPU, iter, MEASURE_TYPE__ACCFFT);
+				}
+			}
+			sd_file_append(working_file.stream, "]},\r\n\"data\":[\r\n");
 			// Start receiving data - put JSON's objects as array items
 			int failcounter = 10;	// loop safety
 			while( working_file.stream && failcounter > 0 ) {
@@ -221,19 +238,19 @@ static void SDTask(void *pvParam) {
 					// ADD NEW DATA TO FILE
 					sd_file_append(
 						working_file.stream,
-						"{\"dv\":%s,\"ts\":%.3Lf,\"te\":%.3Lf,\"fr\":%d,\"md\":%.2f,\"dt\":[%.2f",
+						"{\"dv\":\"%s\",\"ts\":%.3Lf,\"te\":%.3Lf,\"fr\":%d,\"av\":%.2f,\"dt\":[%.2f",
 						blk.sensor_device, blk.stamp_start, blk.stamp_end, blk.frequency, blk.mean_fft, blk.data[0]
 					);
 					for(int iter = 1; iter < COUNT(blk.data) / 2; iter++) sd_file_append(working_file.stream, ",%.2f", blk.data[iter]);	// pick a half of FFT output
 					sd_file_append(working_file.stream, "]}");
 					// Calculate file's size
-					int64_t filesize = sd_file_size_stream(working_file.stream);
-					systemlog("Appended to file [%s], size is [%lld]", working_file.path, filesize);
+					CURRENTFILESIZE = sd_file_size_stream(working_file.stream);
+					systemlog("Appended, filesize is [%lld]", CURRENTFILESIZE);
 					// Check if file's size is less than limitation
-					if( filesize < FILE_SIZE_LIMIT ) {	// continue to add JSON's objects
+					if( CURRENTFILESIZE < FILE_SIZE_LIMIT ) {	// continue to add JSON's objects
 						sd_file_append(working_file.stream, ",\r\n");
-					} else {	// Stop adding new data if file is full - switch to newer one
-						sd_file_append(working_file.stream, "\r\n");
+					} else {							// stop adding new data if file is full - switch to newer one
+						sd_file_append(working_file.stream, "\r\n]\r\n}\r\n");
 						break;
 					}
 				} else {
@@ -241,27 +258,27 @@ static void SDTask(void *pvParam) {
 					systemlog_warn("Failed to receive data from [datablock] queue within 5000 ms!");
 				}
 			}
+			SENSORSSIZE += sd_file_size_stream(working_file.stream);// update directory size
+
 			systemlog_warn("Current file is too big, closing ...");
-			// Add array's closing bracket
-			sd_file_append(working_file.stream, "]\r\n");
 			sd_file_close(working_file.stream);
-			snprintf(bufpath, sizeof(bufpath), "%s_%lld.saved", working_file.path, (long long) whatCurrentMilliTimeIs() );
+			// Add array's closing bracket
+			snprintf(bufpath, sizeof(bufpath), "%s_%lld.json", working_file.path, (long long) whatCurrentMilliTimeIs() );
 			sd_file_rename(working_file.path, bufpath);
 		}
 	}
-
 	// Finish task
 	BOX.xSDTask = NULL;	// null the task handler
 	vTaskDelete(NULL);	// task closes itself
 }
 
-static void HTTPTask(void *pvParam) {
+static void HTTPTask(void* pvParam) {
 	FILE_STRUCT working_file;	// ~ 1024 bytes
 	char bufpath[255];			// ~ 1020 bytes
 
 	while (true) {
-		// Find first occurence file by ".saved" extension
-		sd_find_file_by_extension(BOX.SENSORS_SUBDIRECTORY, ".saved", working_file.path);
+		// Find first occurence file by ".json" extension
+		sd_find_file_by_extension(BOX.SETTINGS.SENSORS_SUBDIRECTORY, ".json", working_file.path);
 		// If any file found
 		if( strlen(working_file.path) ) {
 			systemlog("Starting to send file [%s] ...", working_file.path);
@@ -274,20 +291,30 @@ static void HTTPTask(void *pvParam) {
 				systemlog("File [%s] is sent!", working_file.path);
 				snprintf(bufpath, sizeof(bufpath), "%s.sent", working_file.path );
 				sd_file_rename(working_file.path, bufpath);
+				vTaskDelay(2000 / portTICK_PERIOD_MS);	// left some cpu window
+			} else {
+				systemlog_warn("Failed to send file [%s], retry in 10s ...", working_file.path);
+				vTaskDelay(10000 / portTICK_PERIOD_MS);
 			}
 		} else {
 			systemlog_warn("No saved files present - awaiting for 20s ...");
 			vTaskDelay(20000 / portTICK_PERIOD_MS);
 		}
 	}
-
 	// Finish task
 	BOX.xHTTPTask = NULL;	// null the task handler
 	vTaskDelete(NULL);		// task closes itself
 }
 
+static void ZIPTask(void* pvParam) {
+	while (true) {
+
+	}
+
+}
+
 // Wi-Fi stack connection events handler
-static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
+static esp_err_t wifi_event_handler(void* ctx, system_event_t *event) {
 	switch(event->event_id) {
 		case SYSTEM_EVENT_STA_START:
 			esp_wifi_connect();
@@ -298,10 +325,10 @@ static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 			initTimeSystem(&BOX.wifi_event_group, &BOX.sntp_event_group); // start RTC with SNTP sync - will be performed only after Wi-Fi connection
 			break;
 		case SYSTEM_EVENT_STA_DISCONNECTED:
+			xEventGroupClearBits(BOX.wifi_event_group, CONNECTED_BIT);
 			systemlog_warn("Wi-Fi unconnected!\n");
 			/* This is a workaround as ESP32 WiFi libs don't currently auto-reassociate. */
 			esp_wifi_connect();
-			xEventGroupClearBits(BOX.wifi_event_group, CONNECTED_BIT);
 			break;
 		default:
 			break;
@@ -337,8 +364,8 @@ void obtainSettings() {
 		if( !sd_directory_exist(path) ) sd_directory_create(path);
 
 		// Sensors directory inside device's subroot
-		snprintf(BOX.SENSORS_SUBDIRECTORY, sizeof(BOX.SENSORS_SUBDIRECTORY), "%s/%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN, SENSORS_DIRNAME);
-		if( !sd_directory_exist(BOX.SENSORS_SUBDIRECTORY) ) sd_directory_create(BOX.SENSORS_SUBDIRECTORY);
+		snprintf(BOX.SETTINGS.SENSORS_SUBDIRECTORY, sizeof(BOX.SETTINGS.SENSORS_SUBDIRECTORY), "%s/%s/%s", SD_BASE_ROOT, BOX.SETTINGS.SN, SENSORS_DIRNAME);
+		if( !sd_directory_exist(BOX.SETTINGS.SENSORS_SUBDIRECTORY) ) sd_directory_create(BOX.SETTINGS.SENSORS_SUBDIRECTORY);
 
 		FILE_STRUCT working_file;	// ~ 1024 bytes
 		sd_find_file_by_extension(SD_BASE_ROOT, ".cfg", working_file.path);

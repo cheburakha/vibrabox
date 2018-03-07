@@ -11,7 +11,7 @@
 
 // HTTP HEADERS TEMPLATES
 static const char HTTP_TYPE[]	= "POST";
-static const char HTTP_PROTO[] 	= "HTTP/1.0";
+static const char HTTP_PROTO[] 	= "HTTP/1.1";
 static const char HTTP_HOST[]	= "Host:";
 static const char HTTP_UA[] 	= "User-Agent: esp32";
 static const char HTTP_ACCEPT[] = "Accept: */*";
@@ -19,7 +19,7 @@ static const char HTTP_CACHE[]	= "Cache-Control: no-cache";
 static const char HTTP_CLEN[] 	= "Content-Length:";	// mandatory for CGI
 static const char HTTP_CTYPEM[] = "Content-Type: multipart/form-data; boundary=";
 static const char HTTP_CBOUND[] = "----------------------------31063722920652";	// arbitrary, up to 70 symbols, mandatory '--' at start
-static const char HTTP_CDISP_CNAME[] 	= "Content-Disposition: form-data; name=\"file1\"; filename=";
+static const char HTTP_CDISP_CNAME[] 	= "Content-Disposition: form-data; name=\"file_data\"; filename=";
 static const char HTTP_CTYPET[]			= "Content-Type: text/plain";
 
 
@@ -37,6 +37,8 @@ const struct addrinfo hints = {
 	.ai_socktype = SOCK_STREAM,
 };
 
+
+
 bool HTTP_SendTextFile(char* domain, char* upload_route, char* port, FILE_STRUCT* sending_file) {
 	struct addrinfo *res;
 	struct in_addr *addr;
@@ -53,7 +55,8 @@ bool HTTP_SendTextFile(char* domain, char* upload_route, char* port, FILE_STRUCT
 	systemlog("DNS lookup succeeded, IP is [%s] ...\n", inet_ntoa(*addr));
 	// Note: inet_ntoa is non-reentrant, look at ipaddr_ntoa_r for "real" code
 	// Allocate socket for TCP transmission
-	int socketfd = socket(res->ai_family, res->ai_socktype, 0);
+	int socketfd = 0;
+	socketfd = socket(res->ai_family, res->ai_socktype, 0);
 	if(socketfd < 0) {
 		systemlog_error("Failed to allocate socket!");
 		freeaddrinfo(res);
@@ -90,8 +93,13 @@ bool HTTP_SendTextFile(char* domain, char* upload_route, char* port, FILE_STRUCT
 		strlen("--") + strlen(HTTP_CBOUND) + strlen("--") + 2/*CLRF*/;
 
 	// Compose the headers for HTTP request (POST-request with a multipart-form upload)
-	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s http://%s%s %s\r\n", HTTP_TYPE, domain, upload_route, HTTP_PROTO);
-	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s\r\n", HTTP_HOST, domain);
+	if( strstr(port, "80") != NULL ) {	// if passed port is default one
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s http://%s%s %s\r\n", HTTP_TYPE, domain, upload_route, HTTP_PROTO);
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s\r\n", HTTP_HOST, domain);
+	} else {	// if port is other than 80
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s http://%s:%s%s %s\r\n", HTTP_TYPE, domain, port, upload_route, HTTP_PROTO);
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s:%s\r\n", HTTP_HOST, domain, port);
+	}
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_UA);
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_ACCEPT);
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %lld\r\n", HTTP_CLEN, HTTP_TOTAL_CONTENT_LENGTH);
@@ -117,9 +125,10 @@ bool HTTP_SendTextFile(char* domain, char* upload_route, char* port, FILE_STRUCT
 	        if (!feof(sending_file->stream)) systemlog_error("Unexpected end of file reading!");
 	        break;
 	    }
-		vTaskDelay(3 / portTICK_PERIOD_MS);
+		vTaskDelay(2 / portTICK_PERIOD_MS);
 	    if( write(socketfd, chunkbuffer, freadlen) < 0 ) {
 			systemlog_error("File part send via socket failed!");
+			sd_file_close(sending_file->stream);
 			close(socketfd);
 			vTaskDelay(3000 / portTICK_PERIOD_MS);
 			return false;
