@@ -1,0 +1,360 @@
+#include "lwip/err.h"
+#include "lwip/sockets.h"
+#include "lwip/sys.h"
+#include "lwip/dns.h"
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+
+#include <netdb.h>
+
+#include "helper.h"
+#include "http.h"
+
+
+// HTTP HEADER TEMPLATES
+static const char HTTP_TYPE[]	= "POST";
+static const char HTTP_PROTO[] 	= "HTTP/1.1";
+static const char HTTP_HOST[]	= "Host:";
+static const char HTTP_UA[] 	= "User-Agent: esp32";
+static const char HTTP_ACCEPT[] = "Accept: */*";
+static const char HTTP_CACHE[]	= "Cache-Control: no-cache";
+static const char HTTP_CLEN[] 	= "Content-Length:";	// mandatory for CGI
+static const char HTTP_CTYPEM[] = "Content-Type: multipart/form-data; boundary=";
+static const char HTTP_CBOUND[] = "----------------------------31063722920652";	// arbitrary, up to 70 symbols, mandatory '--' at start
+static const char HTTP_CDISP_CNAME[] = "Content-Disposition: form-data; name=\"file_data\"; filename=";
+static const char HTTP_CTYPET[]		 = "Content-Type: text/plain";
+
+
+#define HTTP_REQUEST_MAX 	2048
+#define FILE_READ_CHUNK_MAX 512		// should be less 1500 cause of TCP MTU
+
+// Template for sockets address info
+static const struct addrinfo hints = {
+	.ai_family = AF_INET,		// ipv4 domain socket
+	.ai_socktype = SOCK_STREAM,	// TCP serial socket, guarantees order of deliverance
+};
+
+
+typedef struct {
+	int fd;
+	int flags;
+	fd_set readset, writeset, excepset;	// flags sets that used for socket I/O state readiness
+	struct timeval timeout;
+	struct addrinfo* resolved_server;	// resolved ip from DNS address
+} SOCKET_CLIENT_STRUCT;
+
+
+
+//
+void clientClear(SOCKET_CLIENT_STRUCT* client_obj) {
+	memset( client_obj, 0, sizeof(SOCKET_CLIENT_STRUCT) );
+}
+
+// Set socket file descriptor's blocking state (on/off)
+bool clientSetUnblocking(SOCKET_CLIENT_STRUCT* client_obj, bool unblock) {
+	client_obj->flags = fcntl(client_obj->fd, F_GETFL, 0);
+	assert(client_obj->flags != -1);
+	bool isset = (fcntl(
+		client_obj->fd,
+		F_SETFL,
+		unblock ? (client_obj->flags | O_NONBLOCK) : (client_obj->flags & ~O_NONBLOCK)
+	) != -1);
+	if(!isset) {
+		systemlog_error("Non-blocking mode setting failed!");
+		perror("fcntl error");
+	}
+	return isset;
+}
+
+// Check socket's I/O descriptors for ready/write operations
+int clientUpdate(SOCKET_CLIENT_STRUCT* client_obj, int timeout_secs) {
+	// Clear all descriptors
+	FD_ZERO(&client_obj->readset);
+	FD_ZERO(&client_obj->writeset);
+	FD_ZERO(&client_obj->excepset);
+
+	FD_SET(client_obj->fd, &client_obj->readset);
+	FD_SET(client_obj->fd, &client_obj->writeset);
+	FD_SET(client_obj->fd, &client_obj->excepset);
+	// Last select invoke may break timeout substruct (it places values that left upon timeout if ready) - refill them before
+	client_obj->timeout.tv_sec = timeout_secs;
+	client_obj->timeout.tv_usec = 0;
+	// Select uses maximum descriptor plus one
+	int res = select(client_obj->fd + 1, &client_obj->readset, &client_obj->writeset, &client_obj->excepset, &client_obj->timeout);
+	if(res < 0) {
+		systemlog_error("Socket selecting fail!");
+		perror("Error is: ");
+		return res; // -1 while select errors
+	}
+	return res;
+}
+
+//
+bool clientSocketCreate(SOCKET_CLIENT_STRUCT* client_obj) {
+	int ret = socket(client_obj->resolved_server->ai_family, client_obj->resolved_server->ai_socktype, 0);
+	if(ret < 0) {
+		systemlog_error("Failed to allocate socket!");
+		perror("Error is: ");
+	} else client_obj->fd = ret;
+	return (ret >= 0);
+}
+
+//
+int clientSocketConnect(SOCKET_CLIENT_STRUCT* client_obj) {
+	return 0;
+}
+
+//
+bool clientSocketClose(SOCKET_CLIENT_STRUCT* client_obj) {
+	bool closed = false;
+	if(client_obj->fd) {
+		if( close(client_obj->fd) != 0 ) {
+			systemlog_error("Socket closing fail!");
+			perror("Error is: ");
+		} else closed = true;
+	}
+	return closed;
+}
+
+//
+int clientReceive(SOCKET_CLIENT_STRUCT* client_obj, char* dest_buffer, const size_t dest_length, const int timeout_secs) {
+	int ret;
+	int recv_total = 0;
+	int loopsafe = timeout_secs * 10;	// each attempt is 100ms, total in secs
+	// Build readset
+    FD_ZERO(&client_obj->readset);
+    FD_SET(client_obj->fd, &client_obj->readset);
+	// Last select invoke may break timeout substruct (it places values that left upon timeout if ready) - refill them before
+	client_obj->timeout.tv_sec = timeout_secs;
+	client_obj->timeout.tv_usec = 0;
+	// Select uses maximum descriptor plus one
+    ret = select(client_obj->fd + 1, &client_obj->readset, NULL, NULL, &client_obj->timeout);
+	if(ret < 0) {
+		systemlog_error("Socket selecting fail!");
+		perror("Error is: ");
+		return ret; // -1 while select errors
+	} else if(ret == 0) {
+		systemlog_error("Socket receiving timeout!");
+		return ret;	// 0 while timeout
+	}
+	// Check if socket is ready to receive
+	if( !FD_ISSET(client_obj->fd, &client_obj->readset) ) {
+		systemlog_error("Socket receiving not available!");	// timeout actually
+		return 0;
+	} else {
+		systemlog_success("Socket reading ready");
+		bzero(dest_buffer, dest_length);	// fill buffer string with zeroes
+	}
+	// Read if available
+	while( (recv_total < dest_length - 1) && (loopsafe > 0) ) {
+		ret = recv(client_obj->fd, dest_buffer + recv_total, dest_length - 1 - recv_total, 0);
+		if(ret < 0) {	// -1 is failure
+			loopsafe--;
+			if( (errno == EAGAIN) || (errno == EWOULDBLOCK) ) {	// non-blocking failure - try again
+				// systemlog_warn("Socket not ready...");
+				vTaskDelay(100 / portTICK_PERIOD_MS);
+				continue;
+			} else {	// other failure - stop receiving
+				systemlog_error("Socket receiving fail!");
+				perror("Error is: ");
+				break;
+			}
+		} else if(ret == 0) {
+			systemlog_error("Socket receiving fail - connection closed!");
+			break;
+		} else {	// got some read
+			loopsafe = timeout_secs * 10;
+			recv_total += ret;
+		}
+	}
+	if(loopsafe <= 0) systemlog_warn("Socket receiving timeout !");
+
+	systemlog_success("Done reading from socket ... Last read return=[%d] errno=[%d], total=[%d]", ret, errno, recv_total);
+	return recv_total;
+}
+
+// Resolve IP address for connection
+bool clientDNSResolve(SOCKET_CLIENT_STRUCT* client_obj, HTTP_HOST_STRUCT* server_obj) {
+	int err = getaddrinfo(server_obj->domain, server_obj->port, &hints, &client_obj->resolved_server);
+	if(err != 0 || client_obj->resolved_server == NULL) {
+		systemlog_error("DNS lookup failed, err=[%d] !", err);
+		return false;
+	}
+	struct in_addr* addr = &((struct sockaddr_in *)client_obj->resolved_server->ai_addr)->sin_addr;
+	systemlog("DNS lookup succeeded, IP is [%s] ...", inet_ntoa(*addr));
+	// Note: inet_ntoa is non-reentrant, look at ipaddr_ntoa_r for "real" code
+	return true;
+}
+
+//
+int clientDNSFree(SOCKET_CLIENT_STRUCT* client_obj) {
+	if(client_obj->resolved_server) freeaddrinfo(client_obj->resolved_server);
+	return 0;
+}
+
+// // Connect socket to endpoint
+// int clientConnect(SOCKET_CLIENT_STRUCT* client_obj) {
+// 	if( connect(client_obj->fd, client_obj->resolved_server->ai_addr, client_obj->resolved_server->ai_addrlen) != 0 ) {
+// 		if(errno == EINPROGRESS) {
+// 			systemlog_success("connect EINPROGRESS OK ");
+// 		} else {
+// 			systemlog_error("Socket connect failed errno=%d", errno);
+// 			HTTP_StopSend(&client.fd, client.resolved_server);
+// 			return false;
+// 		}
+// 	}
+// }
+
+//
+void HTTP_StopSend(SOCKET_CLIENT_STRUCT* client_obj) {
+	clientSocketClose(client_obj);
+	clientDNSFree(client_obj);
+	vTaskDelay(2500 / portTICK_PERIOD_MS);
+}
+
+//
+bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
+	systemlog_warn("Attempting to send file to [%s:%s] ...", server->domain, server->port);
+
+	// Variables -start-
+	static char HTTP_REQUEST[HTTP_REQUEST_MAX];
+	static char chunkbuffer[FILE_READ_CHUNK_MAX];
+	static char filename[64];
+
+	// Create socket struct and pre-clear it
+	SOCKET_CLIENT_STRUCT client;
+	clientClear(&client);
+
+	size_t freadlen = 0;// read length from file
+	int wlen = 0;		// written length to socket
+	int64_t clen = 0;	// total length of HTTP request content's part
+	// Variables -end-
+
+	// Get DNS
+	if( !clientDNSResolve(&client, server) ) return false;
+
+	// Allocate socket for TCP transmission
+	if( !clientSocketCreate(&client) ) {
+		HTTP_StopSend(&client);
+		return false;
+	}
+
+	// Switch socket to non-blocking mode
+	if( !clientSetUnblocking(&client, true) ) {
+		HTTP_StopSend(&client);
+		return false;
+	}
+
+	// Connect socket to endpoint
+	if( connect(client.fd, client.resolved_server->ai_addr, client.resolved_server->ai_addrlen) != 0 ) {
+		if(errno == EINPROGRESS) {
+			systemlog("connect EINPROGRESS OK");// pending to connect
+		} else if(errno == EALREADY) {
+			systemlog("connect EALREADY OK");	// already connecting
+		} else {
+			systemlog_error("Socket connect failed errno=%d", errno);
+			HTTP_StopSend(&client);
+			return false;
+		}
+	}
+
+	if( clientUpdate(&client, 15) < 0 ) {
+		HTTP_StopSend(&client);
+		return false;
+	}
+	if(FD_ISSET(client.fd, &client.excepset)) {
+		systemlog_error("Socket selecting error!");
+		HTTP_StopSend(&client);
+		return false;
+	}
+
+	// Open passed file
+	sending_file->stream = sd_file_open(sending_file->path, "r");	// read mode
+	if( sending_file->stream == NULL ) {
+		systemlog_error("Cannot open file to send!");
+		HTTP_StopSend(&client);
+		return false;
+	}
+	sd_extract_filename(sending_file->path, filename);
+
+	// Form a HTTP request headers - content-Length must be calculated before assembling the query into request string
+	clen =
+		2/*doubledash*/ + strlen(HTTP_CBOUND) + 2/*CLRF*/ +
+		strlen(HTTP_CDISP_CNAME) + 1/*quote*/ + strlen(filename) + 1/*quote*/ + 2/*CLRF*/ +
+		strlen(HTTP_CTYPET) + 2/*CLRF*/ +
+		2/*CLRF*/ +
+		sd_file_size_stream(sending_file->stream) + 2/*CLRF*/ +
+		2/*doubledash*/ + strlen(HTTP_CBOUND) + 2/*doubledash*/ + 2/*CLRF*/;
+	// Compose the headers for HTTP request (POST-request with a multipart-form upload)
+	if( strstr(server->port, "80") != NULL ) {	// if passed port is default one
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s http://%s%s %s\r\n", HTTP_TYPE, server->domain, server->route, HTTP_PROTO);
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s\r\n", HTTP_HOST, server->domain);
+	} else {	// if port is other than 80
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s http://%s:%s%s %s\r\n", HTTP_TYPE, server->domain, server->port, server->route, HTTP_PROTO);
+		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s:%s\r\n", HTTP_HOST, server->domain, server->port);
+	}
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_UA);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_ACCEPT);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %lld\r\n", HTTP_CLEN, clen);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s%s\r\n", HTTP_CTYPEM, HTTP_CBOUND);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "\r\n");
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "--%s\r\n", HTTP_CBOUND);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\"%s\"\r\n", HTTP_CDISP_CNAME, filename);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_CTYPET);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "\r\n");
+
+	// Send headers
+	if(FD_ISSET(client.fd, &client.writeset)) {
+		if( write(client.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
+			systemlog_error("Headers send via socket failed!");
+			sd_file_close(sending_file->stream);
+			HTTP_StopSend(&client);
+			return false;
+		}
+	}
+
+	// Push file contents into socket stream by chunks
+	while(true) {
+		freadlen = fread(chunkbuffer, 1, sizeof(chunkbuffer), sending_file->stream);
+		if(freadlen < 1) {
+			if(!feof(sending_file->stream)) systemlog_error("Unexpected end of file reading!");
+			break;
+		}
+		if( clientUpdate(&client, 15) < 0 ) {
+			sd_file_close(sending_file->stream);
+			HTTP_StopSend(&client);
+			return false;
+		}
+		if(FD_ISSET(client.fd, &client.writeset)) {
+			if( write(client.fd, chunkbuffer, freadlen) < 0 ) {
+				sd_file_close(sending_file->stream);
+				HTTP_StopSend(&client);
+				return false;
+			}
+		}
+	}
+	sd_file_close(sending_file->stream);
+
+	if( clientUpdate(&client, 15) < 0 ) {
+		HTTP_StopSend(&client);
+		return false;
+	}
+	if(FD_ISSET(client.fd, &client.writeset)) {
+		systemlog_success("Socket sending endcontents ready");
+		snprintf(HTTP_REQUEST, sizeof(HTTP_REQUEST), "\r\n--%s--\r\n", HTTP_CBOUND);	// '--' is mandatory for starting and ending
+		if( write(client.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
+			systemlog_error("Content send via socket failed!");
+			HTTP_StopSend(&client);
+			return false;
+		}
+	}
+
+	// Read HTTP response
+	clientReceive(&client, chunkbuffer, sizeof(chunkbuffer), 120);
+	systemlog("Response is:\n%s", chunkbuffer);
+
+	HTTP_StopSend(&client);
+
+	return (strstr(chunkbuffer, "file received") != NULL);	// file received or not
+}

@@ -9,7 +9,7 @@
 	#define PIN_NUM_CS   13
 
 	#define SD_BASE_ROOT "/sdcard"
-	#define SD_LOGGING true
+	#define SD_MAXPATH 255
 
 	// Struct for file description that have both stream pointer, it's name and FULL path
 	typedef struct {
@@ -28,10 +28,10 @@
 
 	int64_t sd_directory_size(char* path);
 	void sd_directory_list_log(char* path);
-	int sd_files_delete_by_mask(char* dirpath, char* mask);
+	int sd_files_delete_by_match(char* dirpath, char* mask);
 
 	void sd_extract_filename(char* fullpath, char* dst_name);
-	void sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name);
+	bool sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name);
 	void sd_get_value_by_key(char* path, const char* key, char* valueholder);
 
 	bool sd_file_exist(char* path);

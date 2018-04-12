@@ -4,6 +4,8 @@
 */
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <sys/unistd.h>
 #include <sys/stat.h>
@@ -11,26 +13,21 @@
 #include <dirent.h>
 #include <regex.h>
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <malloc.h>
-
+#include "helper.h"
 #include "esp_vfs_fat.h"
 #include "driver/sdspi_host.h"
 #include "sdmmc_cmd.h"
 
 #include "microsd.h"
 
-#define sdliblog(format, ... ) if(SD_LOGGING) printf( "[SD] " format "\n", ##__VA_ARGS__)
 
 static sdmmc_card_t* attached_card;
 static bool card_mounted = false;
 
-#define MAXPATH 255
 
 bool sd_init() {
 	bool sd_inited = false;
-	sdliblog("[SD] Initializing SD card using SPI peripheral...\n");
+	systemlog("Initializing SD card using SPI peripheral...");
 
 	sdmmc_host_t host = SDSPI_HOST_DEFAULT();
 	sdspi_slot_config_t slot_config = SDSPI_SLOT_CONFIG_DEFAULT();
@@ -56,12 +53,12 @@ bool sd_init() {
 	esp_err_t ret = esp_vfs_fat_sdmmc_mount(SD_BASE_ROOT, &host, &slot_config, &mount_config, &attached_card);
 	if(ret != ESP_OK) {
 		if(ret == ESP_FAIL) {
-			sdliblog("Failed to mount filesystem!\nIf you want the card to be formatted, set format_if_mount_failed = true.");
+			systemlog_error("Failed to mount filesystem!\nIf you want the card to be formatted, set format_if_mount_failed = true.");
 		} else {
-			sdliblog("Failed to initialize the card (%d)!\nMake sure SD card lines have pull-up resistors in place.", ret);
+			systemlog_error("Failed to initialize the card (%d)!\nMake sure SD card lines have pull-up resistors in place.", ret);
 		}
 	} else {
-		sdliblog("SD card succesfully mounted at [%s] root", SD_BASE_ROOT);
+		systemlog_success("SD card succesfully mounted at [%s] root", SD_BASE_ROOT);
 		// Card has been initialized, print its properties
 		sdmmc_card_print_info(stdout, attached_card);
 		sd_inited = true;
@@ -73,11 +70,11 @@ bool sd_init() {
 // Unmount partition and disable SDMMC or SPI peripheral
 bool sd_uninit() {
 	if(esp_vfs_fat_sdmmc_unmount() == ESP_OK) {
-		sdliblog("Card unmounted");
+		systemlog_success("Card unmounted");
 		card_mounted = false;
 		return true;
 	} else {
-		sdliblog("Card unmounting failure!");
+		systemlog_error("Card unmounting failure!");
 		return false;
 	}
 }
@@ -102,7 +99,7 @@ void sd_path_validate(char* path) {
 bool sd_path_exist(char* path) {
 	struct stat st;
 	bool exist = (stat(path, &st) == 0);
-	if(!exist) sdliblog("Path [%s] does not exist !", path);
+	if(!exist) systemlog_warn("Path [%s] does not exist !", path);
 	return exist;
 }
 
@@ -114,7 +111,7 @@ bool sd_directory_exist(char* path) {
 	struct stat st;
 	stat(path, &st);
 	bool isdir = S_ISDIR(st.st_mode);
-	if(!isdir) sdliblog("Path [%s] is not a directory !", path);
+	if(!isdir) systemlog_warn("Path [%s] is not a directory !", path);
 	return isdir;
 }
 
@@ -126,16 +123,16 @@ bool sd_file_exist(char* path) {
 	struct stat st;
 	stat(path, &st);
 	bool isfile = !S_ISDIR(st.st_mode);
-	if(!isfile) sdliblog("Path [%s] is a directory !", path);
+	if(!isfile) systemlog_warn("Path [%s] is a directory !", path);
 	return isfile;
 }
 
 FILE* sd_check_filestream(FILE* stream) {
-	if(stream == NULL) sdliblog("Cannot open file stream!");
+	if(stream == NULL) systemlog_error("Cannot open file stream!");
 	return stream;
 }
 DIR* sd_check_dirstream(DIR *dir) {
-	if(dir == NULL) sdliblog("Cannot open directory stream!");
+	if(dir == NULL) systemlog_error("Cannot open directory stream!");
 	return dir;
 }
 
@@ -145,7 +142,7 @@ DIR* sd_check_dirstream(DIR *dir) {
 bool sd_directory_create(char* path) {
 	// 0 for success and -1 for fail, second is permission bits: read/write/execute for owner user/group + read/execute for others
 	bool created = (mkdir( path, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH /* or 0777 as number */ ) == 0);
-	if(!created) sdliblog("Failed to create directory [%s] !", path);
+	if(!created) systemlog_error("Failed to create directory [%s] !", path);
 	return created;
 }
 
@@ -156,7 +153,7 @@ int64_t sd_directory_size(char* pathname) {
 	int64_t currentsize = 0;
 
 	struct dirent *entry;	// pointer for directory entry
-	char currentpath[MAXPATH];
+	char currentpath[SD_MAXPATH];
 
     while( (entry = readdir(directory)) != NULL ) {
 		// Skip symlinks
@@ -178,7 +175,7 @@ void sd_directory_list_log(char* pathname) {
     if( !sd_check_dirstream(directory) ) return;
 
 	struct dirent *entry;	// pointer for directory entry
-	char currentpath[MAXPATH];
+	char currentpath[SD_MAXPATH];
 
     while( (entry = readdir(directory)) != NULL ) {
 		snprintf(currentpath, sizeof(currentpath), "%s/%s", pathname, entry->d_name);
@@ -198,14 +195,15 @@ bool sd_path_ends_with(char* path, char * suffix) {
 	return (path_len >= suffix_len) && (0 == strcmp(path + (path_len - suffix_len), suffix) );
 }
 
-void sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
+bool sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
+	bool isfound = false;
 	dst_name[0] = 0; // clear string
 
 	DIR* directory = opendir(dirpath);
-    if( !sd_check_dirstream(directory) ) return;
+    if( !sd_check_dirstream(directory) ) return isfound;
 
 	struct dirent *entry;	// pointer for directory entry
-	char currentpath[MAXPATH];
+	char currentpath[SD_MAXPATH];
 
 	while( (entry = readdir(directory)) != NULL ) {
 		if(entry->d_type != DT_DIR ) {
@@ -213,11 +211,13 @@ void sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
 			if( sd_path_ends_with(entry->d_name, extension) ) {
 				snprintf(currentpath, sizeof(currentpath), "%s/%s", dirpath, entry->d_name);
 				strcpy(dst_name, currentpath);
+				isfound = true;
 				break;
 			}
         }
     }
     closedir(directory);
+	return isfound;
 }
 
 //
@@ -238,6 +238,7 @@ void sd_get_value_by_key(char* path, const char* key, char* valueholder) {
 			char* clrf_pos = strstr(readvalue, "\r");
 			if(clrf_pos != NULL) *clrf_pos = '\0';
 			strcpy(valueholder, divider_pos+1);
+			// systemlog("Found setting: [%s] as [%s]", key, readvalue);
 			break;
 		}
     }
@@ -320,7 +321,7 @@ int sd_file_append(FILE* filestream, char* format, ...) {// uses variadic versio
 	va_start (args, format);
 	ret = vfprintf(filestream, format, args);	// return is number of characters written, -1 if failed
 	va_end (args);
-	if(ret < 0) sdliblog("Failed to write into given file!");
+	if(ret < 0) systemlog_error("Failed to write into given file!");
 	return ret;
 }
 
@@ -330,7 +331,7 @@ int sd_file_append(FILE* filestream, char* format, ...) {// uses variadic versio
 bool sd_path_rename(char* old_path, char* new_path) {
 	if( !sd_path_exist(old_path) ) return false;		// check if destination exist before renaming
 	bool renamed = (rename(old_path, new_path) == 0);	// returns 0 for ok
-	if(!renamed) sdliblog("Cannot rename path [%s] !", old_path);
+	if(!renamed) systemlog_error("Cannot rename path [%s] !", old_path);
 	return renamed;
 }
 
@@ -338,7 +339,7 @@ bool sd_path_rename(char* old_path, char* new_path) {
 
 bool sd_file_rename(char* old_path, char* new_path) {
 	bool renamed = (rename(old_path, new_path) == 0);
-	if(!renamed) sdliblog("Cannot rename file [%s] !", old_path);
+	if(!renamed) systemlog_error("Cannot rename file [%s] !", old_path);
 	return renamed;
 }
 
@@ -352,7 +353,7 @@ void sd_extract_filename(char* fullpath, char* dst_name) {
 
 bool sd_directory_rename(char* old_path, char* new_path) {
 	bool renamed = (rename(old_path, new_path) == 0);
-	if(!renamed) sdliblog("Cannot rename directory [%s] !", old_path);
+	if(!renamed) systemlog_error("Cannot rename directory [%s] !", old_path);
 	return renamed;
 }
 
@@ -362,14 +363,14 @@ bool sd_directory_rename(char* old_path, char* new_path) {
 bool sd_path_delete(char* path) {
 	if( !sd_path_exist(path) ) return false;// check if destination exist before deleting
 	bool deleted = (unlink(path) == 0);		// returns 0 for ok
-	if(!deleted) sdliblog("Cannot delete path [%s] !", path);
+	if(!deleted) systemlog_error("Cannot delete path [%s] !", path);
 	return deleted;
 }
 
 bool sd_file_delete(char* path) {
 	bool deleted = (unlink(path) == 0);
 	if(!deleted) {
-		sdliblog("Cannot delete file [%s] !", path);
+		systemlog_error("Cannot delete file [%s] !", path);
 		perror("");
 	}
 	return deleted;
@@ -378,26 +379,26 @@ bool sd_file_delete(char* path) {
 bool sd_directory_delete(char* path) {
 	bool deleted = (unlink(path) == 0);
 	if(!deleted) {
-		sdliblog("Cannot delete directory [%s] !", path);
+		systemlog_error("Cannot delete directory [%s] !", path);
 		perror("");
 	}
 	return deleted;
 }
 
-int sd_files_delete_by_mask(char* dirpath, char* mask) {
+int sd_files_delete_by_match(char* dirpath, char* mask) {
 	int deleted = 0;
 
 	DIR* directory = opendir(dirpath);
     if( !sd_check_dirstream(directory) ) return -1;
 	struct dirent *entry;
-	char currentpath[MAXPATH];
+	char currentpath[SD_MAXPATH];
 	// Iterate through opened directory and delete match files
     while( (entry = readdir(directory)) != NULL ) {
 		// Find mask substring in every found file entity name and check if enity is not a dir
         if( entry->d_type != DT_DIR && strstr(entry->d_name, mask) != NULL ) {	// strstr returns pointer
 			snprintf(currentpath, sizeof(currentpath), "%s/%s", dirpath, entry->d_name);
 			if( sd_file_delete(currentpath) == true ) {
-				sdliblog("File [%s] deleted ...", currentpath);
+				systemlog_success("File [%s] deleted ...", currentpath);
 				deleted++;
 			}
 		}
