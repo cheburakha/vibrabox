@@ -29,7 +29,7 @@ static const MPU_REGISTERS REGISTERS = {
 };
 
 static uint32_t mpu_reg_read(MPU_DEVICE_STRUCT* mpu, uint8_t reg) {
-    memset( &(mpu->transacton_read), 0, sizeof(mpu->transacton_read) );
+    memset( &mpu->transacton_read, 0, sizeof(mpu->transacton_read) );
 
     mpu->transacton_read.flags = SPI_TRANS_USE_RXDATA | SPI_TRANS_USE_TXDATA;
     mpu->transacton_read.cmd = 0;

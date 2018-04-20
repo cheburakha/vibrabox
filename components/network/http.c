@@ -14,7 +14,8 @@
 
 // HTTP HEADER TEMPLATES
 static const char HTTP_TYPE[]	= "POST";
-static const char HTTP_PROTO[] 	= "HTTP/1.1";
+static const char HTTP_PROTO[] 	= "HTTP/1.0";
+static const char HTTP_CONN[]	= "Connection: close";
 static const char HTTP_HOST[]	= "Host:";
 static const char HTTP_UA[] 	= "User-Agent: esp32";
 static const char HTTP_ACCEPT[] = "Accept: */*";
@@ -143,7 +144,7 @@ int clientReceive(SOCKET_CLIENT_STRUCT* client_obj, char* dest_buffer, const siz
 		systemlog_error("Socket receiving not available!");	// timeout actually
 		return 0;
 	} else {
-		systemlog_success("Socket reading ready");
+		systemlog("Socket reading ready");
 		bzero(dest_buffer, dest_length);	// fill buffer string with zeroes
 	}
 	// Read if available
@@ -161,16 +162,15 @@ int clientReceive(SOCKET_CLIENT_STRUCT* client_obj, char* dest_buffer, const siz
 				break;
 			}
 		} else if(ret == 0) {
-			systemlog_error("Socket receiving fail - connection closed!");
+			systemlog("Socket receiving end - backclosed");
 			break;
 		} else {	// got some read
 			loopsafe = timeout_secs * 10;
 			recv_total += ret;
 		}
 	}
-	if(loopsafe <= 0) systemlog_warn("Socket receiving timeout !");
-
-	systemlog_success("Done reading from socket ... Last read return=[%d] errno=[%d], total=[%d]", ret, errno, recv_total);
+	if(loopsafe <= 0) systemlog_warn("Socket receiving timeout!");
+	systemlog("Done reading from socket ... Last read return=[%d] errno=[%d], total=[%d]", ret, errno, recv_total);
 	return recv_total;
 }
 
@@ -223,7 +223,7 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 	static char filename[64];
 
 	// Create socket struct and pre-clear it
-	SOCKET_CLIENT_STRUCT client;
+	static SOCKET_CLIENT_STRUCT client;
 	clientClear(&client);
 
 	size_t freadlen = 0;// read length from file
@@ -295,6 +295,7 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 		wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %s:%s\r\n", HTTP_HOST, server->domain, server->port);
 	}
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_UA);
+	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_CONN);
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s\r\n", HTTP_ACCEPT);
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s %lld\r\n", HTTP_CLEN, clen);
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "%s%s\r\n", HTTP_CTYPEM, HTTP_CBOUND);
@@ -341,7 +342,7 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 		return false;
 	}
 	if(FD_ISSET(client.fd, &client.writeset)) {
-		systemlog_success("Socket sending endcontents ready");
+		systemlog("Socket sending endcontents ready");
 		snprintf(HTTP_REQUEST, sizeof(HTTP_REQUEST), "\r\n--%s--\r\n", HTTP_CBOUND);	// '--' is mandatory for starting and ending
 		if( write(client.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
 			systemlog_error("Content send via socket failed!");
@@ -352,7 +353,7 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 
 	// Read HTTP response
 	clientReceive(&client, chunkbuffer, sizeof(chunkbuffer), 120);
-	systemlog("Response is:\n%s", chunkbuffer);
+	// systemlog("Response is:\n%s", chunkbuffer);
 
 	HTTP_StopSend(&client);
 

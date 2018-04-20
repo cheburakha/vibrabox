@@ -1,33 +1,30 @@
 /*
-	This lib is a basic wrapper over POSIX and C standard functions plus the VFS
+	This library component is a basic wrapper over POSIX and C standard functions plus the VFS
 	part of ESP32 IDF SDK for FAT filesystems
 */
 
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-
 #include <sys/unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <dirent.h>
 #include <regex.h>
-
-#include "helper.h"
-#include "esp_vfs_fat.h"
 #include "driver/sdspi_host.h"
-#include "sdmmc_cmd.h"
+#include "helper.h"
 
 #include "microsd.h"
 
 
-static sdmmc_card_t* attached_card;
-static bool card_mounted = false;
+bool sd_init(SD_STRUCT* card) {
+	if(card->mounted) {
+		systemlog_warn("SD is already mounted!");
+		return true;
+	}
 
-
-bool sd_init() {
-	bool sd_inited = false;
-	systemlog("Initializing SD card using SPI peripheral...");
+	systemlog("Initializing SD using SPI ...");
+	memset( card, 0, sizeof(SD_STRUCT) );
 
 	sdmmc_host_t host = SDSPI_HOST_DEFAULT();
 	sdspi_slot_config_t slot_config = SDSPI_SLOT_CONFIG_DEFAULT();
@@ -50,44 +47,65 @@ bool sd_init() {
 	// Note: esp_vfs_fat_sdmmc_mount is an all-in-one convenience function.
 	// Please check its source code and implement error recovery when developing
 	// production applications.
-	esp_err_t ret = esp_vfs_fat_sdmmc_mount(SD_BASE_ROOT, &host, &slot_config, &mount_config, &attached_card);
+	esp_err_t ret = esp_vfs_fat_sdmmc_mount(SD_BASE_ROOT, &host, &slot_config, &mount_config, &card->device);
 	if(ret != ESP_OK) {
 		if(ret == ESP_FAIL) {
-			systemlog_error("Failed to mount filesystem!\nIf you want the card to be formatted, set format_if_mount_failed = true.");
+			systemlog_error("Failed to mount fs! To format, set format_if_mount_failed = true");
 		} else {
-			systemlog_error("Failed to initialize the card (%d)!\nMake sure SD card lines have pull-up resistors in place.", ret);
+			systemlog_error("Failed to init card [%d]! Make sure SD lines have pull-up resistors", ret);
 		}
 	} else {
-		systemlog_success("SD card succesfully mounted at [%s] root", SD_BASE_ROOT);
 		// Card has been initialized, print its properties
-		sdmmc_card_print_info(stdout, attached_card);
-		sd_inited = true;
-		card_mounted = true;
+		// sdmmc_card_print_info(stdout, card->device);
+		// And calculate sizes
+		card->mounted = true;
+		card->sector_size = (uint16_t) card->device->csd.sector_size;
+		card->sectors_total = (uint64_t) card->device->csd.capacity;
+		card->bytes_total = card->sectors_total * card->sector_size;
+		card->mbytes_total = card->bytes_total / 1024 / 1024;
+
+		// Get volume information and free clusters of drive 0
+		if( f_getfree("0:", &card->clusters_free, &card->fs) == FR_OK ) {
+			card->cluster_size = (uint16_t) card->fs->csize;
+			card->clusters_total = (DWORD) (card->fs->n_fatent - 2);	// n_fatent is a number of FAT entries (== Number of clusters + 2)
+			card->sectors_free = card->clusters_free * card->cluster_size;
+			card->bytes_free = card->sectors_free * card->sector_size;
+			card->mbytes_free = card->bytes_free / 1024 / 1024;
+			systemlog_warn("Card mounted at [%s], free/total [%hu/%hu] MB", SD_BASE_ROOT, card->mbytes_free, card->mbytes_total);
+		} else {
+			systemlog_error("Couldn't get free size of card!");
+		}
 	}
-	return sd_inited;
+	return card->mounted;
 }
 
 // Unmount partition and disable SDMMC or SPI peripheral
-bool sd_uninit() {
-	if(esp_vfs_fat_sdmmc_unmount() == ESP_OK) {
-		systemlog_success("Card unmounted");
-		card_mounted = false;
-		return true;
+bool sd_uninit(SD_STRUCT* card) {
+	if(card->mounted) {
+		if(esp_vfs_fat_sdmmc_unmount() == ESP_OK) {
+			systemlog_success("Card unmounted");
+			memset( card, 0, sizeof(SD_STRUCT) );
+			card->mounted = false;
+			return true;
+		} else {
+			systemlog_error("Card unmounting failure!");
+			return false;
+		}
 	} else {
-		systemlog_error("Card unmounting failure!");
+		systemlog_error("Card is not mounted!");
 		return false;
 	}
 }
 
-bool sd_card_is_mounted() {
-	return card_mounted;
-}
-
-int64_t sd_card_total_size() {
-	if(!card_mounted) {
-		return -1;
-	} else {
-		return ((int64_t) attached_card->csd.capacity) * ((int64_t) attached_card->csd.sector_size);
+void sd_card_getspace(SD_STRUCT* card) {
+	if(card->mounted) {
+		if( f_getfree("0:", &card->clusters_free, &card->fs) == FR_OK ) {
+			card->sectors_free = card->clusters_free * card->cluster_size;
+			card->bytes_free = card->sectors_free * card->sector_size;
+			card->mbytes_free = card->bytes_free / 1024 / 1024;
+		} else {
+			systemlog_error("Couldn't get free size of card!");
+		}
 	}
 }
 
@@ -206,15 +224,17 @@ bool sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
 	char currentpath[SD_MAXPATH];
 
 	while( (entry = readdir(directory)) != NULL ) {
-		if(entry->d_type != DT_DIR ) {
-			// Find first occurence and stop if found
-			if( sd_path_ends_with(entry->d_name, extension) ) {
-				snprintf(currentpath, sizeof(currentpath), "%s/%s", dirpath, entry->d_name);
-				strcpy(dst_name, currentpath);
-				isfound = true;
-				break;
-			}
-        }
+		// Skip symlinks
+		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
+		// Skip dirs
+		if( entry->d_type == DT_DIR ) continue;
+		// Find first occurence and stop if found
+		if( sd_path_ends_with(entry->d_name, extension) ) {
+			snprintf(currentpath, sizeof(currentpath), "%s/%s", dirpath, entry->d_name);
+			strcpy(dst_name, currentpath);
+			isfound = true;
+			break;
+		}
     }
     closedir(directory);
 	return isfound;
@@ -385,23 +405,64 @@ bool sd_directory_delete(char* path) {
 	return deleted;
 }
 
+// Iterate through opened directory by path and delete matched by mask files
 int sd_files_delete_by_match(char* dirpath, char* mask) {
-	int deleted = 0;
-
+	int deleted_count = 0;
 	DIR* directory = opendir(dirpath);
-    if( !sd_check_dirstream(directory) ) return -1;
+    if( !sd_check_dirstream(directory) ) return deleted_count;	// 0
 	struct dirent *entry;
-	char currentpath[SD_MAXPATH];
-	// Iterate through opened directory and delete match files
+	char path[SD_MAXPATH];
     while( (entry = readdir(directory)) != NULL ) {
-		// Find mask substring in every found file entity name and check if enity is not a dir
-        if( entry->d_type != DT_DIR && strstr(entry->d_name, mask) != NULL ) {	// strstr returns pointer
-			snprintf(currentpath, sizeof(currentpath), "%s/%s", dirpath, entry->d_name);
-			if( sd_file_delete(currentpath) == true ) {
-				systemlog_success("File [%s] deleted ...", currentpath);
-				deleted++;
-			}
+		// Skip symlinks and dirs
+		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
+		if( entry->d_type == DT_DIR ) continue;
+		// Find mask substring in every found file entity name
+        if( strstr(entry->d_name, mask) != NULL ) {	// strstr returns pointer
+			snprintf(path, sizeof(path), "%s/%s", dirpath, entry->d_name);
+			if( sd_file_delete(path) ) deleted_count++;
 		}
     }
-	return deleted;
+	return deleted_count;
+}
+
+// Iterate through opened directory by path and delete files with zero size
+int sd_files_delete_blanks(char* dirpath) {
+	int deleted_count = 0;
+	DIR* directory = opendir(dirpath);
+	if( !sd_check_dirstream(directory) ) return deleted_count;	// 0
+	struct dirent *entry;
+	char path[SD_MAXPATH];
+	struct stat st;
+
+	while( (entry = readdir(directory)) != NULL ) {
+		// Skip symlinks and dirs
+		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
+		if( entry->d_type == DT_DIR ) continue;
+		// Make full path to file and count it's size
+		snprintf(path, sizeof(path), "%s/%s", dirpath, entry->d_name);
+		if( stat(path, &st) != 0 ) {
+			systemlog_warn("Cannot measure file size!");
+			continue;
+		}
+		if(st.st_size != 0) continue;
+		if( sd_file_delete(path) ) deleted_count++;
+    }
+	return deleted_count;
+}
+
+// Iterate through opened directory by path and clear files and dirs there
+int sd_directory_clear(char* dirpath) {
+	int deleted_count = 0;
+	DIR* directory = opendir(dirpath);
+	if( !sd_check_dirstream(directory) ) return deleted_count;	// 0
+	struct dirent *entry;
+	char path[SD_MAXPATH];
+	while( (entry = readdir(directory)) != NULL ) {
+		// Skip symlinks and dirs
+		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
+		snprintf(path, sizeof(path), "%s/%s", dirpath, entry->d_name);
+		if( entry->d_type == DT_DIR ) continue;
+		if( sd_file_delete(path) ) deleted_count++;
+    }
+	return deleted_count;
 }

@@ -1,14 +1,14 @@
-// Common UNIX and esp-idf libs
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>		// or #include <types.h>
-#include <stddef.h>
-#include <string.h>
-#include <limits.h>
-#include "esp_attr.h"	// IRAM/DRAM attributes
-
 #ifndef HELPER_H_
     #define HELPER_H_
+
+	// Common UNIX and esp-idf libs
+	#include <stdio.h>
+	#include <stdlib.h>
+	#include <stdint.h>		// or #include <types.h>
+	#include <stddef.h>
+	#include <string.h>
+	#include <limits.h>
+	#include "esp_attr.h"	// IRAM/DRAM attributes
 
     #define SYSTEM_LOGGING true
 
