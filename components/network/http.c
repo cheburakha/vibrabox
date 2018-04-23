@@ -353,7 +353,7 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 
 	// Read HTTP response
 	clientReceive(&client, chunkbuffer, sizeof(chunkbuffer), 120);
-	// systemlog("Response is:\n%s", chunkbuffer);
+	systemlog("Response is:\n%s", chunkbuffer);
 
 	HTTP_StopSend(&client);
 

@@ -239,7 +239,7 @@ static void MinuteManTask(void* pvParam) {
 		// Add new data to file
 		sd_file_append(
 			minutedata.writing_file.stream,
-			"{\"ch\":\"%d\",\"ts\":%.3Lf,\"te\":%.3Lf,\"fr\":%d,\"av\":%.2f,\"dt\":[%.2f",
+			"{\"ch\":\"%d\",\"ts\":%.3Lf,\"te\":%.3Lf,\"av\":%.2f,\"dt\":[%.2f",
 			minutedata.ch, minutedata.ts.start, minutedata.ts.end, minutedata.av, vReal[0]
 		);
 		for(int iter = 1; iter < SECS_WINDOW*(1000/2); iter++) // pick a half of FFT output
@@ -247,7 +247,7 @@ static void MinuteManTask(void* pvParam) {
 		sd_file_append(minutedata.writing_file.stream, "]}");
 		// Calculate file's size
 		minutedata.currentsize = sd_file_size_stream(minutedata.writing_file.stream);
-		systemlog("Added, filesize is [%lld]", minutedata.currentsize);
+		systemlog("Added, filesize is [%lld] b", minutedata.currentsize);
 		systemlog_ramleft();
 		// Check if filesize exceeds limitation
 		if( minutedata.currentsize < FILE_SIZE_LIMIT ) {	// continue to add
@@ -261,7 +261,7 @@ static void MinuteManTask(void* pvParam) {
 					minutedata.writing_file.stream = NULL;
 					snprintf(minutedata.buffer, sizeof(minutedata.buffer), "%s_%lld.json", minutedata.writing_file.path, (long long) minutedata.ts.end );
 					sd_file_rename(minutedata.writing_file.path, minutedata.buffer);
-					systemlog_success("Finished [%s], total [%d]", minutedata.buffer, ++BOX.settings.created_count);
+					systemlog_success("Finished [%s], total [%d] files", minutedata.buffer, ++BOX.settings.created_count);
 				}
 			}
 		}
@@ -376,7 +376,7 @@ static void SDTask(void* pvParam) {
 
 					// Calculate file's size
 					currentsize = sd_file_size_stream(writing_file.stream);
-					systemlog("Added, filesize is [%lld]", currentsize);
+					systemlog("Added, filesize is [%lld] b", currentsize);
 					systemlog_ramleft();
 					// Check if filesize exceeds limitation
 					if( currentsize < FILE_SIZE_LIMIT ) {	// continue to add
@@ -395,7 +395,7 @@ static void SDTask(void* pvParam) {
 			sd_file_close(writing_file.stream);
 			snprintf(buffer, sizeof(buffer), "%s_%lld.json", writing_file.path, (long long) whatCurrentMilliTimeIs() );
 			sd_file_rename(writing_file.path, buffer);
-			systemlog_success("Finished [%s], total [%d]", buffer, ++BOX.settings.created_count);
+			systemlog_success("Finished [%s], total [%d] files", buffer, ++BOX.settings.created_count);
 		}
 	} else {
 		systemlog_error("SD is not mounted!");
@@ -419,17 +419,17 @@ static void HTTPTask(void* pvParam) {
 
 			// Send that file to backend and rename it's extension if sending is successful
 			if( HTTP_SendTextFile(&BOX.send_server, &sending_file) ) {
-				systemlog_success("Sent [%s], total [%d]", sending_file.path, ++BOX.settings.sent_count);
+				systemlog_success("Sent [%s], total [%d] files", sending_file.path, ++BOX.settings.sent_count);
 				sd_extract_filename(sending_file.path, filename);
 				snprintf( bufpath, sizeof(bufpath), "%s/%s", BOX.settings.sent_dir, filename );
 				sd_file_rename(sending_file.path, bufpath);
 				vTaskDelay(2000 / portTICK_PERIOD_MS);	// left some cpu window
 			} else {
-				systemlog_warn("Failed to send file [%s], retry in %ds ...", sending_file.path, HTTP_RETRY_DELAY/1000);
+				systemlog_warn("Failed to send [%s], retry in [%d] s ...", sending_file.path, HTTP_RETRY_DELAY/1000);
 				vTaskDelay(HTTP_RETRY_DELAY / portTICK_PERIOD_MS);
 			}
 		} else {
-			systemlog_warn("No saved files - wait %ds ...", HTTP_RETRY_DELAY/1000);
+			systemlog_warn("No files ready, await [%d] s ...", HTTP_RETRY_DELAY/1000);
 			vTaskDelay(HTTP_RETRY_DELAY / portTICK_PERIOD_MS);
 		}
 	}
@@ -599,8 +599,8 @@ void initFS(VIBRABOX_STRUCT *box) {
 		snprintf(box->settings.sent_dir, sizeof(box->settings.sent_dir), "%s/sent", box->settings.device_dir);
 		if( !sd_directory_exist(box->settings.sent_dir) ) sd_directory_create(box->settings.sent_dir);
 
+		// cardFreeSpace(box);
 		// deleteBlankFiles(box);	// VERY SLOW because of stat
-		cardFreeSpace(box);
 
 	} else {
 		systemlog_error("SD not found!");
