@@ -28,7 +28,7 @@ static const MPU_REGISTERS REGISTERS = {
     .WHO_AM_I = 117
 };
 
-static uint32_t mpu_reg_read(MPU_DEVICE_STRUCT* mpu, uint8_t reg) {
+static uint32_t mpu_reg_read(MPU_DEVICE_S* mpu, uint8_t reg) {
     memset( &mpu->transacton_read, 0, sizeof(mpu->transacton_read) );
 
     mpu->transacton_read.flags = SPI_TRANS_USE_RXDATA | SPI_TRANS_USE_TXDATA;
@@ -50,7 +50,7 @@ static uint32_t mpu_reg_read(MPU_DEVICE_STRUCT* mpu, uint8_t reg) {
     return rx_answer;
 }
 
-static esp_err_t mpu_reg_write(MPU_DEVICE_STRUCT* mpu, uint8_t reg, uint8_t data) {
+static esp_err_t mpu_reg_write(MPU_DEVICE_S* mpu, uint8_t reg, uint8_t data) {
     memset( &(mpu->transacton_write), 0, sizeof(mpu->transacton_write) );
 
     mpu->transacton_write.flags = SPI_TRANS_USE_TXDATA;
@@ -67,14 +67,14 @@ static esp_err_t mpu_reg_write(MPU_DEVICE_STRUCT* mpu, uint8_t reg, uint8_t data
     return ret;
 }
 
-static esp_err_t mpu_set_accel_lpf(MPU_DEVICE_STRUCT* mpu, accel_lpf lpf) {
+static esp_err_t mpu_set_accel_lpf(MPU_DEVICE_S* mpu, accel_lpf lpf) {
     uint8_t accel_config2 = lpf;
     if (lpf == ACCEL_LPF_1046HZ) accel_config2 |= 0x08;
     esp_err_t ret = mpu_reg_write(mpu, REGISTERS.ACCEL_CONFIG2, accel_config2);
     return ret;
 }
 
-static esp_err_t mpu_set_sample_rate(MPU_DEVICE_STRUCT* mpu, uint16_t rate) {
+static esp_err_t mpu_set_sample_rate(MPU_DEVICE_S* mpu, uint16_t rate) {
     uint8_t div = (1000 - rate) / rate;
     esp_err_t ret = mpu_reg_write(mpu, REGISTERS.SMPLRT_DIV, div);
     return ret;
@@ -90,7 +90,7 @@ static esp_err_t mpu_calibrate(spi_device_handle_t spi_device) {
 }
 
 // Remove device from bus
-esp_err_t mpu_free(MPU_DEVICE_STRUCT* mpu) {
+esp_err_t mpu_free(MPU_DEVICE_S* mpu) {
 	if(mpu == NULL) return -1;
 
     esp_err_t ret = spi_bus_remove_device(mpu->spi_device);
@@ -101,8 +101,8 @@ esp_err_t mpu_free(MPU_DEVICE_STRUCT* mpu) {
     return ret;
 }
 
-MPU_DEVICE_STRUCT* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
-    MPU_DEVICE_STRUCT* new_mpu = (MPU_DEVICE_STRUCT*) malloc( sizeof(MPU_DEVICE_STRUCT) );
+MPU_DEVICE_S* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
+    MPU_DEVICE_S* new_mpu = (MPU_DEVICE_S*) malloc( sizeof(MPU_DEVICE_S) );
 	if(new_mpu == NULL) return NULL;
 
     senslog("Adding MPU by [%d] CS pin ...", cs_pin);
@@ -177,9 +177,11 @@ MPU_DEVICE_STRUCT* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 }
 
 
-void mpu_read_data(MPU_DEVICE_STRUCT* mpu, float* dest) {
+void mpu_read_data(MPU_DEVICE_S* mpu, float* dest) {
 	static const uint8_t tx_data[14] = {0x00};
 	static uint8_t rx_data[14];
+
+	if(mpu == NULL) return;
 
 	// Clear read transacton field and receiving buffer
 	memset( &(mpu->transacton_read), 0, sizeof(mpu->transacton_read) );

@@ -81,12 +81,12 @@
 		// Status variables
 		bool ready;
 		MPU_VERSIONS version;	// mpu9250 or mpu9255
-	} MPU_DEVICE_STRUCT;
+	} MPU_DEVICE_S;
 
 
-	MPU_DEVICE_STRUCT* mpu_init(spi_host_device_t spi_host, int cs_pin);
-	esp_err_t mpu_uninit(MPU_DEVICE_STRUCT* mpu);
+	MPU_DEVICE_S* mpu_init(spi_host_device_t spi_host, int cs_pin);
+	esp_err_t mpu_uninit(MPU_DEVICE_S* mpu);
 
-	void mpu_read_data(MPU_DEVICE_STRUCT* mpu, float* dest);
+	void mpu_read_data(MPU_DEVICE_S* mpu, float* dest);
 
 #endif

@@ -17,14 +17,14 @@
 #include "microsd.h"
 
 
-bool sd_init(SD_STRUCT* card) {
+bool sd_init(SD_S* card) {
 	if(card->mounted) {
 		systemlog_warn("SD is already mounted!");
 		return true;
 	}
 
 	systemlog("Initializing SD using SPI ...");
-	memset( card, 0, sizeof(SD_STRUCT) );
+	memset( card, 0, sizeof(SD_S) );
 
 	sdmmc_host_t host = SDSPI_HOST_DEFAULT();
 	sdspi_slot_config_t slot_config = SDSPI_SLOT_CONFIG_DEFAULT();
@@ -80,11 +80,11 @@ bool sd_init(SD_STRUCT* card) {
 }
 
 // Unmount partition and disable SDMMC or SPI peripheral
-bool sd_uninit(SD_STRUCT* card) {
+bool sd_uninit(SD_S* card) {
 	if(card->mounted) {
 		if(esp_vfs_fat_sdmmc_unmount() == ESP_OK) {
 			systemlog_success("Card unmounted");
-			memset( card, 0, sizeof(SD_STRUCT) );
+			memset( card, 0, sizeof(SD_S) );
 			card->mounted = false;
 			return true;
 		} else {
@@ -97,7 +97,7 @@ bool sd_uninit(SD_STRUCT* card) {
 	}
 }
 
-void sd_card_getspace(SD_STRUCT* card) {
+void sd_card_getspace(SD_S* card) {
 	if(card->mounted) {
 		if( f_getfree("0:", &card->clusters_free, &card->fs) == FR_OK ) {
 			card->sectors_free = card->clusters_free * card->cluster_size;

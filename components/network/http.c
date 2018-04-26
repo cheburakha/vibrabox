@@ -175,7 +175,7 @@ int clientReceive(SOCKET_CLIENT_STRUCT* client_obj, char* dest_buffer, const siz
 }
 
 // Resolve IP address for connection
-bool clientDNSResolve(SOCKET_CLIENT_STRUCT* client_obj, HTTP_HOST_STRUCT* server_obj) {
+bool clientDNSResolve(SOCKET_CLIENT_STRUCT* client_obj, HTTP_HOST_S* server_obj) {
 	int err = getaddrinfo(server_obj->domain, server_obj->port, &hints, &client_obj->resolved_server);
 	if(err != 0 || client_obj->resolved_server == NULL) {
 		systemlog_error("DNS lookup failed, err=[%d] !", err);
@@ -213,8 +213,10 @@ void HTTP_StopSend(SOCKET_CLIENT_STRUCT* client_obj) {
 	vTaskDelay(2500 / portTICK_PERIOD_MS);
 }
 
+static SOCKET_CLIENT_STRUCT http_client;
+
 //
-bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
+bool HTTP_SendTextFile(HTTP_HOST_S* server, FILE_STRUCT* sending_file) {
 	systemlog_warn("Attempting to send file to [%s:%s] ...", server->domain, server->port);
 
 	// Variables -start-
@@ -223,8 +225,7 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 	static char filename[64];
 
 	// Create socket struct and pre-clear it
-	static SOCKET_CLIENT_STRUCT client;
-	clientClear(&client);
+	clientClear(&http_client);
 
 	size_t freadlen = 0;// read length from file
 	int wlen = 0;		// written length to socket
@@ -232,40 +233,40 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 	// Variables -end-
 
 	// Get DNS
-	if( !clientDNSResolve(&client, server) ) return false;
+	if( !clientDNSResolve(&http_client, server) ) return false;
 
 	// Allocate socket for TCP transmission
-	if( !clientSocketCreate(&client) ) {
-		HTTP_StopSend(&client);
+	if( !clientSocketCreate(&http_client) ) {
+		HTTP_StopSend(&http_client);
 		return false;
 	}
 
 	// Switch socket to non-blocking mode
-	if( !clientSetUnblocking(&client, true) ) {
-		HTTP_StopSend(&client);
+	if( !clientSetUnblocking(&http_client, true) ) {
+		HTTP_StopSend(&http_client);
 		return false;
 	}
 
 	// Connect socket to endpoint
-	if( connect(client.fd, client.resolved_server->ai_addr, client.resolved_server->ai_addrlen) != 0 ) {
+	if( connect(http_client.fd, http_client.resolved_server->ai_addr, http_client.resolved_server->ai_addrlen) != 0 ) {
 		if(errno == EINPROGRESS) {
 			systemlog("connect EINPROGRESS OK");// pending to connect
 		} else if(errno == EALREADY) {
 			systemlog("connect EALREADY OK");	// already connecting
 		} else {
 			systemlog_error("Socket connect failed errno=%d", errno);
-			HTTP_StopSend(&client);
+			HTTP_StopSend(&http_client);
 			return false;
 		}
 	}
 
-	if( clientUpdate(&client, 15) < 0 ) {
-		HTTP_StopSend(&client);
+	if( clientUpdate(&http_client, 15) < 0 ) {
+		HTTP_StopSend(&http_client);
 		return false;
 	}
-	if(FD_ISSET(client.fd, &client.excepset)) {
+	if(FD_ISSET(http_client.fd, &http_client.excepset)) {
 		systemlog_error("Socket selecting error!");
-		HTTP_StopSend(&client);
+		HTTP_StopSend(&http_client);
 		return false;
 	}
 
@@ -273,7 +274,7 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 	sending_file->stream = sd_file_open(sending_file->path, "r");	// read mode
 	if( sending_file->stream == NULL ) {
 		systemlog_error("Cannot open file to send!");
-		HTTP_StopSend(&client);
+		HTTP_StopSend(&http_client);
 		return false;
 	}
 	sd_extract_filename(sending_file->path, filename);
@@ -306,11 +307,11 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "\r\n");
 
 	// Send headers
-	if(FD_ISSET(client.fd, &client.writeset)) {
-		if( write(client.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
+	if(FD_ISSET(http_client.fd, &http_client.writeset)) {
+		if( write(http_client.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
 			systemlog_error("Headers send via socket failed!");
 			sd_file_close(sending_file->stream);
-			HTTP_StopSend(&client);
+			HTTP_StopSend(&http_client);
 			return false;
 		}
 	}
@@ -322,40 +323,40 @@ bool HTTP_SendTextFile(HTTP_HOST_STRUCT* server, FILE_STRUCT* sending_file) {
 			if(!feof(sending_file->stream)) systemlog_error("Unexpected end of file reading!");
 			break;
 		}
-		if( clientUpdate(&client, 15) < 0 ) {
+		if( clientUpdate(&http_client, 15) < 0 ) {
 			sd_file_close(sending_file->stream);
-			HTTP_StopSend(&client);
+			HTTP_StopSend(&http_client);
 			return false;
 		}
-		if(FD_ISSET(client.fd, &client.writeset)) {
-			if( write(client.fd, chunkbuffer, freadlen) < 0 ) {
+		if(FD_ISSET(http_client.fd, &http_client.writeset)) {
+			if( write(http_client.fd, chunkbuffer, freadlen) < 0 ) {
 				sd_file_close(sending_file->stream);
-				HTTP_StopSend(&client);
+				HTTP_StopSend(&http_client);
 				return false;
 			}
 		}
 	}
 	sd_file_close(sending_file->stream);
 
-	if( clientUpdate(&client, 15) < 0 ) {
-		HTTP_StopSend(&client);
+	if( clientUpdate(&http_client, 15) < 0 ) {
+		HTTP_StopSend(&http_client);
 		return false;
 	}
-	if(FD_ISSET(client.fd, &client.writeset)) {
+	if(FD_ISSET(http_client.fd, &http_client.writeset)) {
 		systemlog("Socket sending endcontents ready");
 		snprintf(HTTP_REQUEST, sizeof(HTTP_REQUEST), "\r\n--%s--\r\n", HTTP_CBOUND);	// '--' is mandatory for starting and ending
-		if( write(client.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
+		if( write(http_client.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
 			systemlog_error("Content send via socket failed!");
-			HTTP_StopSend(&client);
+			HTTP_StopSend(&http_client);
 			return false;
 		}
 	}
 
 	// Read HTTP response
-	clientReceive(&client, chunkbuffer, sizeof(chunkbuffer), 120);
-	systemlog("Response is:\n%s", chunkbuffer);
+	clientReceive(&http_client, chunkbuffer, sizeof(chunkbuffer), 120);
+	// systemlog("Response is:\n%s", chunkbuffer);
 
-	HTTP_StopSend(&client);
+	HTTP_StopSend(&http_client);
 
 	return (strstr(chunkbuffer, "file received") != NULL);	// file received or not
 }

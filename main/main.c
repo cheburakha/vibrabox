@@ -26,54 +26,100 @@
 #include "sensors_interfaces.h"
 #include "sensors_mpu_9255.h"
 
-
 // Production proof
 #define YASHASAYS "LUCSHE BI DELALI NA RASPBERRY"
 
 // C99 key-value style assignment
-const char* sensors_typelist[] = { [mpu6050_sensor] = "mpu6050", [mpu9250_sensor] = "mpu9250", [mpu9255_sensor] = "mpu9255", [dht11_sensor] = "dht11", [dht22_sensor] = "dht22", [bmp280_sensor] = "bmp280", };
-const char* measures_typelist[] = { [acc_measure] = "acc", [acc_fft_measure] = "accfft", [temp_measure] = "temp", [mag_measure] = "mag", [vel_measure] = "vel", [light_measure] = "light", };
+const char* sensors_typelist[] = {
+	[mpu6050_sensor] = "mpu6050",
+	[mpu9250_sensor] = "mpu9250",
+	[mpu9255_sensor] = "mpu9255",
+	[dht11_sensor] = "dht11",
+	[dht22_sensor] = "dht22",
+	[bmp280_sensor] = "bmp280",
+};
 
+const char* measures_typelist[] = {
+	[acc_measure] = "acc",
+	[acc_fft_measure] = "accfft",
+	[temp_measure] = "temp",
+	[mag_measure] = "mag",
+	[vel_measure] = "vel",
+	[light_measure] = "light",
+};
 
-const char* modes_list[] = { [mode_nonstop] = "nonstop", [mode_minuteman] = "minuteman", [mode_stopped] = "stopped", };
+const char* modes_list[] = {
+	[mode_nonstop] = "nonstop",
+	[mode_minuteman] = "minuteman",
+	[mode_stopped] = "stopped",
+};
 
+// Channel - measurements task object prototype
+typedef struct {
+	TaskHandle_t handler;
+	QueueHandle_t* pipe;
+	TimerHandle_t timer;
+	int timer_id;
+	MPU_DEVICE_S* device;
+	CHANNEL_DATA_S data;
+} CHANNEL_S;
 
 // Whole device's common object definition
 typedef struct {
-	SETTINGS_STRUCT settings;		// device's SN, description, toggles etc
-	MPU_DEVICE_STRUCT* MPUs[2];		// attached sensors devices - up to two MPU sensors for now
-	SD_STRUCT sd;
-	WIFI_CONTROLS_STRUCT wifi;		// wireless network controls object
-	HTTP_HOST_STRUCT send_server;	// backend HTTP server's object
-	// FreeRTOS tasks and queue management
-	QueueHandle_t measuresQueue,
-				  packetQueue;
-	TaskHandle_t xSensorTask,		// task for measurements
-				 xProcessingTask,	// calculations
-				 xSDTask,			// writing into storage
-				 xMinuteManTask,
-				 xCompressTask,		// compression over saved file
-				 xHTTPTask;			// task for prepared file sending
-	TimerHandle_t timer;
-	int timer_id;
-	// Connection handlers
+
+	// Hardware components
+	SD_S sd;		// attached storage card
+	WIFI_S wifi;	// wireless network control
 	EventGroupHandle_t sntp_events;	// SNTP time getting
-} VIBRABOX_STRUCT;
+
+	// Scheduler and queue management
+	QueueHandle_t channelQueue,
+				  writeQueue;
+	TaskHandle_t xWatchTask,	// observer task
+				 xProcessingTask,	// calculations
+				 xWriteTask,		// writing into storage
+				 xCompressTask,		// compression over saved file
+				 xSendTask;			// task for prepared file sending
+
+	SETTINGS_S 	settings;	// device's SN, description, toggles etc
+	STATS_S 	stats;		// statistics since boot
+	HTTP_HOST_S dest_server;// backend server's destination info
+
+	MPU_DEVICE_S* MPUs[2];				// attached physical sensors as devices for channels
+	CHANNEL_INFO_S* channels_info[2];	// channel's descriptions
+	CHANNEL_S* channels[2];				// channel's task objects with data output and meta reference
+
+} VIBRABOX_S;
 
 // Create device's global object
-static VIBRABOX_STRUCT BOX;
+static VIBRABOX_S BOX;
 
 
-void calculateFFT(float* vReal, float* vImag, size_t src_count) {
+void calculateFFT(float* src, size_t src_count) {
+	static float vReal[2048];
+	static float vImag[2048];
 
-	arduinoFFT_Windowing(vReal, src_count, FFT_WIN_TYP_RECTANGLE, FFT_FORWARD);	/* Weigh data */
-	arduinoFFT_Compute(vReal, vImag, src_count, FFT_FORWARD); 	/* Computed real values FFT */
-	arduinoFFT_ComplexToMagnitude(vReal, vImag, src_count); 	/* Compute magnitudes */
+	size_t fft_count = (size_t) (src_count * 1.024);// FFT-in count must be a power of two
+
+	// Clear arrays
+	for(int iter = 0; iter < fft_count; iter++) {
+		vReal[iter] = 0;
+		vImag[iter] = 0;
+	}
+
+	memcpy( vReal, src, sizeof(float) * src_count );
+	// HACK - fill the rest with last values
+	for(int iter = src_count; iter < fft_count; iter++) vReal[iter] = vReal[iter-1];
+
+	arduinoFFT_Windowing(vReal, fft_count, FFT_WIN_TYP_RECTANGLE, FFT_FORWARD);	/* Weigh data */
+	arduinoFFT_Compute(vReal, vImag, fft_count, FFT_FORWARD); 	/* Computed real values FFT */
+	arduinoFFT_ComplexToMagnitude(vReal, vImag, fft_count); 	/* Compute magnitudes */
 
 	// HACK because of zeroed end in source array
 	vReal[0] = vReal[1];
-	// Form an appropriate output - take absolute values
-	for(int iter = 0; iter < src_count; iter++) vReal[iter] = ABS(vReal[iter]);
+	// Form an appropriate output - take only half of output and absolute it
+	for(int iter = 0; iter < src_count/2; iter++) vReal[iter] = ABS(vReal[iter]);
+	memcpy( src, vReal, sizeof(float) * (src_count/2) );
 }
 
 // Form mean value of source data array
@@ -85,326 +131,249 @@ float calculateMean(float* data, const size_t count) {
 }
 
 // Task that should grab measuring data from sensors
-void SensorTask(void* pvParam) {
-	static SENSORS_DATA_STRUCT sensors_data;
-
-	// Run task all the time
-	while(true) {
-		// Measure sensors data for 1000 samples (~1 second total) and mark timestamps
-		memset( &sensors_data, 0, sizeof(SENSORS_DATA_STRUCT) );	// clear sensors data struct
-		sensors_data.stamps.start = whatCurrentMilliTimeIs();
-		for(int outer = 0; outer < MPU_ACC_FREQ; outer++) {
-			for(int iter = 0; iter < COUNT(BOX.MPUs); iter++ ) {
-				// If MPU is attached then ask for data
-				if( BOX.MPUs[iter] != NULL ) mpu_read_data( BOX.MPUs[iter], &sensors_data.mpu[iter].accel.x_array[outer] );
-			}
-			vTaskDelay(1 / portTICK_PERIOD_MS); // delay for 1ms
-		}
-		sensors_data.stamps.end = whatCurrentMilliTimeIs();
-
-        // Send measurement data for processing
-		if(!xQueueSend(BOX.measuresQueue, &sensors_data, 1000)) systemlog_warn("Failed to put into [measuresqueue] for 1s!");
+void ChannelTask(void* pvParam) {
+	// Inner variables
+	CHANNEL_S* channel = (CHANNEL_S*) pvParam;	// get channel's object from passed argument
+	int frequency = channel->data.info->freq;	// meaningful for delays between measures
+	int iter = 0;								// ITERATOR
+	float* dest = NULL;							// measurements array's pointer
+	size_t quantity = 0;						// length of measurements array
+	switch(channel->data.info->mtype) {
+		case acc_fft_measure:
+			dest = channel->data.measures.accel.array_x;
+			quantity = COUNT(channel->data.measures.accel.array_x);
+			break;
+		case acc_measure:
+			dest = channel->data.measures.accel.array_x;
+			quantity = COUNT(channel->data.measures.accel.array_x);
+			break;
+		default: break;
 	}
-	// Finish task
-	BOX.xSensorTask = NULL;
+	// Run task all the time
+	while(dest != NULL) {
+		// Measure data for samples and mark timestamps
+		channel->data.ts.start = whatCurrentMilliTimeIs();
+		for(iter = 0; iter < quantity; iter++) {
+			mpu_read_data(channel->device, &dest[iter]);	// TODO: different callbacks
+			vTaskDelay( (1000/frequency) / portTICK_PERIOD_MS);	// delay for ms amount
+		}
+		channel->data.ts.end = whatCurrentMilliTimeIs();
+        // Send measurement data for processing
+		if( !xQueueSend( *(channel->pipe), &(channel->data), 1000 ) ) systemlog_warn("Failed to put into [channelqueue] for 1s!");
+	}
+	// Finish channel task
+	channel->handler = NULL;
+	if(channel->data.info != NULL) free(channel->data.info);
+	if(channel != NULL) free(channel);
 	vTaskDelete(NULL);	// task closes itself
 }
 
-static bool checkSpaceLimit(VIBRABOX_STRUCT* box) {
+static bool checkSpaceLimit(VIBRABOX_S* box) {
 	sd_card_getspace(&box->sd);
-	return (box->sd.mbytes_free <= SD_FREESPACE_OFFSET);
+	return (box->sd.mbytes_free <= SETTINGS_FREESPACE_OFFSET);
 }
 
-static void deleteBlankFiles(VIBRABOX_STRUCT* box) {
+static void deleteBlankFiles(VIBRABOX_S* box) {
 	int deleted = 0;
 	if( (deleted += sd_files_delete_blanks(box->settings.measured_dir)) > 0 ) {
-		box->settings.deleted_count += deleted;
-		systemlog_warn("Deleted [%d] blank files", deleted);
+		box->stats.deleted += deleted;
+		systemlog_warn("Deleted [%u] blank files", deleted);
 	}
 }
 
-static void cardFreeSpace(VIBRABOX_STRUCT* box) {
+static void cardFreeSpace(VIBRABOX_S* box) {
 	int deleted = 0;
 	if( checkSpaceLimit(box) ) {
-		systemlog_warn("Card left space [%d] is less than [%d], clearing ...", box->sd.mbytes_free, SD_FREESPACE_OFFSET);
+		systemlog_warn("Card left space [%hu] is less than [%d], clearing ...", box->sd.mbytes_free, SETTINGS_FREESPACE_OFFSET);
 		// Clear files that already sent
 		if( (deleted = sd_directory_clear(box->settings.sent_dir)) > 0 ) {
-			box->settings.deleted_count += deleted;
-			systemlog_warn("Deleted [%d] files in [%s]", deleted, box->settings.sent_dir);
+			box->stats.deleted += deleted;
+			systemlog_warn("Deleted [%u] files in [%s]", deleted, box->settings.sent_dir);
 		}
 		// If there is still not enough space then attempt to clear finished but not sent files
 		if( checkSpaceLimit(box) ) {
 			if( (deleted = sd_directory_clear(box->settings.measured_dir)) > 0 ) {
-				box->settings.deleted_count += deleted;
-				systemlog_warn("Deleted [%d] files in [%s]", deleted, box->settings.measured_dir);
+				box->stats.deleted += deleted;
+				systemlog_warn("Deleted [%u] files in [%s]", deleted, box->settings.measured_dir);
 			}
 		}
-		systemlog_warn("Total cleared files: [%d]", box->settings.deleted_count);
+		systemlog_warn("Total cleared files: [%u]", box->stats.deleted);
 	}
-}
-
-#define SECS_WINDOW 4	// must be a power of two
-#define SECS_DELAY 55
-typedef struct {
-	int ch;		// channel
-	SensorType_t type;
-	MeasureType_t device;
-	STAMPS_SUBSTRUCT ts;	// timestamps
-	float freqs[SECS_WINDOW*1024/2];
-	float av;					// average value
-	FILE_STRUCT writing_file;	// opened file
-	int64_t currentsize ;		// opened file's size
-	char buffer[255];
-} MINUTE_DATA_STRUCT;
-
-static MINUTE_DATA_STRUCT minutedata = {0};
-
-static void MinuteManTask(void* pvParam) {
-	minutedata.ch = 0;
-	minutedata.device = mpu9255_sensor;
-	minutedata.type = acc_fft_measure;
-	while(true) {
-		static float vReal[SECS_WINDOW*1024];
-		static float vImag[SECS_WINDOW*1024];
-		memset(vReal, 0, sizeof(float) * COUNT(vReal));
-		memset(vImag, 0, sizeof(float) * COUNT(vImag));
-
-		// Check mpu presence
-		if( !BOX.MPUs[0] ) {
-			systemlog_error("Minuteman - no MPU attached!");
-			vTaskDelay(SECS_DELAY*1000 / portTICK_PERIOD_MS);
-			continue;
-		}
-
-		// Measure window in seconds
-		systemlog_warn("Time before measure: %.3Lf s", whatCurrentMilliTimeIs());
-		minutedata.ts.start = whatCurrentMilliTimeIs();
-		for(int iter = 0; iter < SECS_WINDOW*MPU_ACC_FREQ; iter++ ) {
-			mpu_read_data( BOX.MPUs[0], &vReal[iter] );
-			vTaskDelay(1 / portTICK_PERIOD_MS); // delay for 1ms
-		}
-		minutedata.ts.end = whatCurrentMilliTimeIs();
-		systemlog_warn("Time after measure: %.3Lf s", whatCurrentMilliTimeIs());
-
-		// Do FFT for measured windows
-		systemlog_warn("Time before FFT: %.3Lf s", whatCurrentMilliTimeIs());
-
-		// HACK
-		for(int iter = SECS_WINDOW*MPU_ACC_FREQ; iter < SECS_WINDOW*1024; iter++) vReal[iter] = vReal[iter-1];
-
-		for(int iter = 0; iter < SECS_WINDOW*1024; iter++) {
-			vImag[iter] = 0;
-			if(iter%2 == 0) minutedata.freqs[iter/2] = (((float) iter)/2.0)/((float) SECS_WINDOW);
-		}
-		calculateFFT(vReal, vImag, SECS_WINDOW*1024);
-		systemlog_warn("Time after FFT: %.3Lf s", whatCurrentMilliTimeIs());
-		minutedata.av = calculateMean(vReal, SECS_WINDOW*1024 / 2);
-
-		// Check card presence
-		if( !BOX.sd.mounted ) {
-			systemlog_error("Minuteman - no card installed!");
-			vTaskDelay(SECS_DELAY*1000 / portTICK_PERIOD_MS);
-			continue;
-		}
-
-		// Check if file has been already opened - otherwise create new
-		if( minutedata.writing_file.stream == NULL ) {
-			// Check free space left
-			// cardFreeSpace(&BOX);
-			// Create current file
-			snprintf(minutedata.writing_file.path, sizeof(minutedata.writing_file.path), "%s/%lld", BOX.settings.measured_dir, (long long) minutedata.ts.start );
-			systemlog("Creating new file [%s] ...", minutedata.writing_file.path);
-			minutedata.writing_file.stream = sd_file_open(minutedata.writing_file.path, "a");	// open file with append mode
-
-			// Add device meta into file
-			sd_file_append(
-				minutedata.writing_file.stream,
-				"{\r\n\"meta\":{\"id\":\"%s\",\"description\":\"%s\",",
-				BOX.settings.SN, BOX.settings.description
-			);
-			sd_file_append(
-				minutedata.writing_file.stream,
-				"\"channels\":{\"%d\":{\"type\":\"%s\",\"description\":\"test mpu\",\"freqs\":[%.2f",
-				minutedata.ch, measures_typelist[acc_fft_measure], minutedata.freqs[0]
-			);
-			for(int iter = 1; iter < SECS_WINDOW*(1000/2); iter++) // pick a half of FFT output
-				sd_file_append(minutedata.writing_file.stream, ",%.2f", minutedata.freqs[iter]);
-			sd_file_append(
-				minutedata.writing_file.stream,
-				"]}},\"sd\":\"%humb/%humb\",\"ram\":\"%dkb\"},\r\n\"data\":[\r\n",
-				BOX.sd.mbytes_free, BOX.sd.mbytes_total, esp_get_free_heap_size()/1024
-			);
-		}
-
-		// Add new data to file
-		sd_file_append(
-			minutedata.writing_file.stream,
-			"{\"ch\":\"%d\",\"ts\":%.3Lf,\"te\":%.3Lf,\"av\":%.2f,\"dt\":[%.2f",
-			minutedata.ch, minutedata.ts.start, minutedata.ts.end, minutedata.av, vReal[0]
-		);
-		for(int iter = 1; iter < SECS_WINDOW*(1000/2); iter++) // pick a half of FFT output
-			sd_file_append(minutedata.writing_file.stream, ",%.2f", vReal[iter]);
-		sd_file_append(minutedata.writing_file.stream, "]}");
-		// Calculate file's size
-		minutedata.currentsize = sd_file_size_stream(minutedata.writing_file.stream);
-		systemlog("Added, filesize is [%lld] b", minutedata.currentsize);
-		systemlog_ramleft();
-		// Check if filesize exceeds limitation
-		if( minutedata.currentsize < FILE_SIZE_LIMIT ) {	// continue to add
-			sd_file_append(minutedata.writing_file.stream, ",\r\n");
-		} else {								// stop adding, close, rename and switch to new file
-			// Close file and rename it
-			sd_file_append(minutedata.writing_file.stream, "\r\n]\r\n}\r\n");
-			minutedata.currentsize = sd_file_size_stream(minutedata.writing_file.stream);
-			if(minutedata.writing_file.stream) {
-				if( sd_file_close(minutedata.writing_file.stream) ) {
-					minutedata.writing_file.stream = NULL;
-					snprintf(minutedata.buffer, sizeof(minutedata.buffer), "%s_%lld.json", minutedata.writing_file.path, (long long) minutedata.ts.end );
-					sd_file_rename(minutedata.writing_file.path, minutedata.buffer);
-					systemlog_success("Finished [%s], total [%d] files", minutedata.buffer, ++BOX.settings.created_count);
-				}
-			}
-		}
-		vTaskDelay(SECS_DELAY*1000 / portTICK_PERIOD_MS);
-	}
-
-	BOX.xMinuteManTask = NULL;
-	vTaskDelete(NULL);
 }
 
 // Task that should compute FFT data from emasurements and send them via network
 static void ProcessingTask(void* pvParam) {
-	static SENSORS_DATA_STRUCT sensors_data;
-	static PACKET_STRUCT packet_out;
-	static float* src_array = NULL;
-	static size_t quantity = 0;
+	// Inner variables
+	VIBRABOX_S* box = (VIBRABOX_S*) pvParam;
+	static CHANNEL_DATA_S channel_data;
+	float* src = NULL;	// source array's pointer
+	size_t quantity = 0;
+	bool doFFT = false;
 
 	while(true) {
         // Task awaits measures struct data from queue pipe for 5000ms
-		if(xQueueReceive(BOX.measuresQueue, &sensors_data, 5000)) {
+		channel_data = (CHANNEL_DATA_S) {0};	// clear data struct
+		if( !xQueueReceive(box->channelQueue, &channel_data, 10000) ) {
+			systemlog_warn("No data in [channelqueue] for 10s!");
+			continue;
+		}
+		if(channel_data.info == NULL) {
+			systemlog_warn("Undefined data!");
+			continue;
+		}
 
-			// Parse data from various sensors
-			// Parse MPU data
-			for(int iter = 0; iter < COUNT(BOX.MPUs); iter++) {
-				if(BOX.MPUs[iter] == NULL) continue;
+		// Got data - process it
+		switch(channel_data.info->mtype) {
+			case acc_fft_measure:
+				src = channel_data.measures.accel.array_x;
+				quantity = COUNT(channel_data.measures.accel.array_x);
+				doFFT = true;
+				break;
+			case acc_measure:
+				src = channel_data.measures.accel.array_x;
+				quantity = COUNT(channel_data.measures.accel.array_x);
+				doFFT = false;
+				break;
+			default: break;
+		}
 
-				// TODO: Shift the measures array first
-				// TODO: Deal with diagonal from three axis - now it takes only 'x' dimension on that development stage
-				// form_diagonal(acc_buffer[iter].x, acc_buffer[iter].y, acc_buffer[iter].z);
+		if(doFFT) {
+			// TODO: Shift the measures array first
+			// TODO: Deal with diagonal from three axis - now it takes only 'x' dimension on that development stage
+			// form_diagonal(acc_buffer[iter].x, acc_buffer[iter].y, acc_buffer[iter].z);
+			calculateFFT(src, quantity);
+			channel_data.av = calculateMean(src, quantity/2);
+		} else {
+			channel_data.av = calculateMean(src, quantity);
+		}
 
-				// clear output data struct
-				memset( &packet_out, 0, sizeof(PACKET_STRUCT) );
-
-				// Common variables of packet
-				packet_out.stamps = sensors_data.stamps;
-				packet_out.sensor_type = mpu9255_sensor;
-				packet_out.index = iter;
-				packet_out.measure_type = acc_fft_measure;
-				packet_out.freq = MPU_ACC_FREQ;
-
-				// Data part
-				memcpy( packet_out.data.accel.x_array, sensors_data.mpu[iter].accel.x_array, sizeof(packet_out.data.accel.x_array) );
-				src_array = packet_out.data.accel.x_array;
-				quantity = COUNT(packet_out.data.accel.x_array);
-				static float vImag[1024];
-				for(int iter = 0; iter < 1024; iter++) vImag[iter] = 0;
-				calculateFFT(src_array, vImag, 1024);
-				packet_out.average = calculateMean(src_array, quantity/2);
-
-				// Send calculated data to writing task
-				if(!xQueueSend(BOX.packetQueue, &packet_out, 1000)) systemlog_warn("Failed to put into [packetqueue] for 1s!");
-			}
-		} else systemlog_warn("No data in [measuresqueue] for 5s!");
+		// Send calculated data to writing task
+		if(!xQueueSend(box->writeQueue, &channel_data, 1000)) systemlog_warn("Failed to put into [writequeue] for 1s!");
 	}
-	BOX.xProcessingTask = NULL;
+	box->xProcessingTask = NULL;
 	vTaskDelete(NULL);
 }
 
-static void SDTask(void* pvParam) {
-	static PACKET_STRUCT packet_in;	// ~ 4348+ bytes
+static void WatchTask(void* pvParam) {
+	VIBRABOX_S* box = (VIBRABOX_S*) pvParam;
+
+	systemlog_warn("Watcher task started ...");
+
+	while(true) {
+		vTaskDelay(5000 / portTICK_PERIOD_MS);
+		systemlog_ramleft();
+		systemlog_warn("I'm watching ...");
+		// Check if remaining space is not less than offset
+		// cardFreeSpace(&BOX);
+		// break;
+	}
+
+	systemlog_warn("Watcher task exiting ...");
+	box->xWatchTask = NULL;
+	vTaskDelete(NULL);
+}
+
+static void WriteTask(void* pvParam) {
+	// Inner variables
+	VIBRABOX_S* box = (VIBRABOX_S*) pvParam;
+	static CHANNEL_DATA_S channel_data;
 	static FILE_STRUCT writing_file;// ~ 1024 bytes
+	static char buffer[255];		// 1020 bytes
+	int64_t currentsize = 0;		// 8 bytes - opened file's size
+	int window = 0, frequency = 0;
+	float* src = NULL;	// source array's pointer
+	size_t quantity = 0;
 
 	// Check SD card presence exlicitly
-	if( BOX.sd.mounted ) {
-		static char buffer[255];		// 1020 bytes
-		static int64_t currentsize = 0;	// 8 bytes - opened file's size
-		static int loopsafe = 10;		// 4 bytes - loop safety
+	while(box->sd.mounted) {
+		// Task awaits measures struct data from queue pipe for 5000ms
+		channel_data = (CHANNEL_DATA_S) {0};	// clear data substruct
+		if( !xQueueReceive(box->writeQueue, &channel_data, 10000) ) {
+			systemlog_warn("No data in [writequeue] for 10s!");
+			continue;
+		}
 
-		while (true) {
-			// Check if remaining space is not less than offset
-			cardFreeSpace(&BOX);
+		src = channel_data.measures.accel.array_x;
+		quantity = COUNT(channel_data.measures.accel.array_x);
 
-			// Create current file
-			snprintf(writing_file.path, sizeof(writing_file.path), "%s/%lld", BOX.settings.measured_dir, (long long) whatCurrentMilliTimeIs() );
+		// Check if file has been already opened - otherwise create a new one
+		if( writing_file.stream == NULL ) {
+			snprintf(writing_file.path, sizeof(writing_file.path), "%s/%lld", BOX.settings.measured_dir, (long long) channel_data.ts.start );
 			systemlog("Creating new file [%s] ...", writing_file.path);
-			writing_file.stream = sd_file_open(writing_file.path, "a");	// open file with append mode
+			if( (writing_file.stream = sd_file_open(writing_file.path, "a")) == NULL ) {// open file with append mode
+				systemlog_error("Couldn't open [%s] !", writing_file.path);
+				vTaskDelay(200 / portTICK_PERIOD_MS);
+				continue;
+			} else {
+				systemlog("Created");
+			}
 
-			// Add device meta into file
-			sd_file_append(writing_file.stream, "{\r\n\"meta\":{\"id\":\"%s\",\"description\":\"%s\",\"sensors\":[", BOX.settings.SN, BOX.settings.description);
-			for(int iter = 0; iter < COUNT(BOX.MPUs); iter++) {
-				if(BOX.MPUs[iter] == NULL) continue;
-				if(iter > 0) { if(BOX.MPUs[iter-1] != NULL) sd_file_append(writing_file.stream, ","); }
-				sd_file_append(writing_file.stream, "\"%s_%d_%s\"", sensors_typelist[mpu9255_sensor], iter, measures_typelist[acc_fft_measure]);
+			// Add device's meta to a new file
+			sd_file_append(writing_file.stream, "{\r\n\"meta\":{\"id\":\"%s\",\"description\":\"%s\",\"channels\":{", box->settings.SN, box->settings.description);
+			for(int outer = 0; outer < COUNT(box->channels_info); outer++) {
+				if(box->channels_info[outer] == NULL) continue;
+				if(outer > 0) { if(box->channels_info[outer-1] != NULL) sd_file_append(writing_file.stream, ","); }
+
+				sd_file_append(
+					writing_file.stream,
+					"\"%d\":{\"type\":\"%s\",\"description\":\"%s\",\"device\":\"%s\",\"freqs\":[0.0",
+					box->channels_info[outer]->name,
+					measures_typelist[box->channels_info[outer]->mtype],
+					box->channels_info[outer]->descr,
+					sensors_typelist[box->channels_info[outer]->dtype]
+				);
+				window = box->channels_info[outer]->window;
+				frequency = box->channels_info[outer]->freq;
+				for(int iter = 1; iter < frequency * window; iter++ ) {
+					if(iter%2 == 0) sd_file_append(writing_file.stream, ",%.2f", ((float) iter/2.0) / ((float) window) );
+				}
+				sd_file_append(writing_file.stream, "]}");
 			}
 			sd_file_append(
 				writing_file.stream,
-				"],\"mode\":\"%s\",\"br0\":\"%s\",\"br1\":\"%s\",\"sd\":\"%humb/%humb\",\"ram\":\"%dkb\"},\r\n",
-				modes_list[BOX.settings.mode], BOX.settings.br_cpu0, BOX.settings.br_cpu1, BOX.sd.mbytes_free, BOX.sd.mbytes_total, esp_get_free_heap_size()/1024
+				"},\"mode\":\"%s\",\"br0\":\"%s\",\"br1\":\"%s\",\"sd\":\"%humb/%humb\",\"ram\":\"%dkb\"},\r\n",
+				modes_list[box->settings.mode], box->settings.br_cpu0, box->settings.br_cpu1, box->sd.mbytes_free, box->sd.mbytes_total, esp_get_free_heap_size()/1024
 			);
 			sd_file_append(writing_file.stream, "\"data\":[\r\n");
-
-			// Start receiving data - put JSON's objects as array items
-			currentsize = 0;
-			loopsafe = 10;
-			while( writing_file.stream && loopsafe > 0 ) {
-
-				memset( &packet_in, 0, sizeof(PACKET_STRUCT) );	// clear input data struct
-				if(xQueueReceive(BOX.packetQueue, &packet_in, 5000)) {
-					loopsafe = 10;
-
-					// ADD NEW DATA TO FILE
-					sd_file_append(
-						writing_file.stream,
-						"{\"dv\":\"%s_%hu_%s\",\"ts\":%.3Lf,\"te\":%.3Lf,\"fr\":%d,\"av\":%.2f,\"dt\":[%.2f",
-						sensors_typelist[packet_in.sensor_type], packet_in.index, measures_typelist[packet_in.measure_type],
-						packet_in.stamps.start, packet_in.stamps.end,
-						packet_in.freq, packet_in.average, packet_in.data.accel.x_array[0]
-					);
-					for(int iter = 1; iter < COUNT(packet_in.data.accel.x_array) / 2; iter++) // pick a half of FFT output
-						sd_file_append(writing_file.stream, ",%.2f", packet_in.data.accel.x_array[iter]);
-					sd_file_append(writing_file.stream, "]}");
-
-					// Calculate file's size
-					currentsize = sd_file_size_stream(writing_file.stream);
-					systemlog("Added, filesize is [%lld] b", currentsize);
-					systemlog_ramleft();
-					// Check if filesize exceeds limitation
-					if( currentsize < FILE_SIZE_LIMIT ) {	// continue to add
-						sd_file_append(writing_file.stream, ",\r\n");
-					} else {								// stop adding, close, rename and switch to new file
-						sd_file_append(writing_file.stream, "\r\n]\r\n}\r\n");
-						break;
-					}
-				} else {
-					loopsafe--;
-					systemlog_warn("No data in [packetqueue] for 5s!");
-				}
-			}
-			// Close file and rename it
-			currentsize = sd_file_size_stream(writing_file.stream);
-			sd_file_close(writing_file.stream);
-			snprintf(buffer, sizeof(buffer), "%s_%lld.json", writing_file.path, (long long) whatCurrentMilliTimeIs() );
-			sd_file_rename(writing_file.path, buffer);
-			systemlog_success("Finished [%s], total [%d] files", buffer, ++BOX.settings.created_count);
 		}
-	} else {
-		systemlog_error("SD is not mounted!");
+
+		// Add new data to file
+		sd_file_append(
+			writing_file.stream,
+			"{\"ch\":\"%d\",\"ts\":%.3Lf,\"te\":%.3Lf,\"av\":%.2f,\"dt\":[%.2f",
+			channel_data.info->name, channel_data.ts.start, channel_data.ts.end, channel_data.av, src[0]
+		);
+		for(int iter = 1; iter < quantity / 2; iter++) // pick a half of FFT output
+			sd_file_append(writing_file.stream, ",%.2f", src[iter]);
+		sd_file_append(writing_file.stream, "]}");
+
+		// Calculate statistics
+		currentsize = sd_file_size_stream(writing_file.stream);
+		systemlog("Added, filesize is [%lld] b", currentsize);
+
+		// Check if filesize exceeds limitation
+		if( currentsize < SETTINGS_FILESIZE_LIMIT ) {
+			// Continue to add
+			sd_file_append(writing_file.stream, ",\r\n");
+		} else {
+			// Add closing tags
+			sd_file_append(writing_file.stream, "\r\n]\r\n}\r\n");
+			sd_file_close(writing_file.stream);
+			// Close file and rename it
+			if( sd_file_close(writing_file.stream) ) {
+				writing_file.stream = NULL;
+				snprintf(buffer, sizeof(buffer), "%s_%lld.json", writing_file.path, (long long) channel_data.ts.end );
+				sd_file_rename(writing_file.path, buffer);
+				writing_file.path[0] = 0;
+				systemlog_success("Finished [%s], total [%u] files", buffer, ++box->stats.created);
+			} else systemlog_error("Cannot close [%s] !", writing_file.path);
+		}
 	}
-	BOX.xSDTask = NULL;
+	box->xWriteTask = NULL;
 	vTaskDelete(NULL);
 }
 
-static void HTTPTask(void* pvParam) {
+static void SendTask(void* pvParam) {
 	static FILE_STRUCT sending_file;// ~ 1024 bytes
 	static char bufpath[255];		// 1020 bytes
 	static char filename[32];		// 128 bytes
@@ -418,8 +387,8 @@ static void HTTPTask(void* pvParam) {
 			xEventGroupWaitBits( BOX.wifi.events, CONNECTED_BIT, false, true, portMAX_DELAY );
 
 			// Send that file to backend and rename it's extension if sending is successful
-			if( HTTP_SendTextFile(&BOX.send_server, &sending_file) ) {
-				systemlog_success("Sent [%s], total [%d] files", sending_file.path, ++BOX.settings.sent_count);
+			if( HTTP_SendTextFile(&BOX.dest_server, &sending_file) ) {
+				systemlog_success("Sent [%s], total [%u] files", sending_file.path, ++BOX.stats.sent);
 				sd_extract_filename(sending_file.path, filename);
 				snprintf( bufpath, sizeof(bufpath), "%s/%s", BOX.settings.sent_dir, filename );
 				sd_file_rename(sending_file.path, bufpath);
@@ -433,124 +402,10 @@ static void HTTPTask(void* pvParam) {
 			vTaskDelay(HTTP_RETRY_DELAY / portTICK_PERIOD_MS);
 		}
 	}
-	BOX.xHTTPTask = NULL;
+	BOX.xSendTask = NULL;
 	vTaskDelete(NULL);
 }
 
-
-#define CHUNKSIZE 16384
-
-bool compressFile(FILE_STRUCT* src_file, FILE_STRUCT* dst_file, int compressionLevel) {
-	// Variables
-	bool success = false;
-	unsigned char inbuf[CHUNKSIZE], outbuf[CHUNKSIZE];
-	int64_t infile_totalsize;
-	unsigned int have;
-	int ret, flush;
-	z_stream compression_stream;
-
-	// Open source file
-	if( (src_file->stream = sd_file_open(src_file->path, "rb")) == NULL ) {
-		systemlog_error("compressFile: unable to open input file [%s] !", src_file->path);
-		return success;	// false
-	}
-	// Calculate source file size
-	infile_totalsize = sd_file_size_fseek(src_file->stream);
-	systemlog("compressFile: input filesize is [%lld]", infile_totalsize);
-	// Check if source file size is correct
-	if( infile_totalsize <= 0 || infile_totalsize > INT_MAX ) {
-		systemlog_error("compressFile: incorrect input file size for [%s] !", src_file->path);
-		sd_file_close(src_file->stream);
-		return success;	// false
-	}
-	// Open destination file
-	if( (dst_file->stream = sd_file_open(dst_file->path, "wb")) == NULL ) {
-		systemlog_error("compressFile: unable to open output file [%s] !", dst_file->path);
-		sd_file_close(src_file->stream);
-		return success;	// false
-	}
-	// Init the z_stream - allocate deflate state
-	compression_stream.zalloc = Z_NULL;
-	compression_stream.zfree = Z_NULL;
-	compression_stream.opaque = Z_NULL;
-	// Compression init
-	ret = deflateInit(&compression_stream, compressionLevel);
-	if(ret != Z_OK) {
-		systemlog_error("compressFile: deflateInit() failed!");
-		sd_file_close(src_file->stream);
-		sd_file_close(dst_file->stream);
-
-		if(ret == Z_MEM_ERROR) systemlog_warn("compressFile: memory error");
-		if(ret == Z_STREAM_ERROR) systemlog_warn("compressFile: stream error");
-		return success;	// false
-	}
-	// Compression cycle until the end of source file
-	bool nested_broken = false;
-	do {
-		compression_stream.avail_in = fread(inbuf, 1, CHUNKSIZE, src_file->stream);
-		if( ferror(src_file->stream) ) {
-			systemlog_error("compressFile: Failed reading from input file!");
-			break;
-		}
-		flush = feof(src_file->stream) ? Z_FINISH : Z_NO_FLUSH;
-		compression_stream.next_in = inbuf;
-
-		/* run deflate() on input until output buffer not full, finish
-		compression if all of source has been read in */
-		do {
-			compression_stream.avail_out = CHUNKSIZE;
-			compression_stream.next_out = outbuf;
-			ret = deflate(&compression_stream, flush);		// no bad return value
-			assert(ret != Z_STREAM_ERROR);  				// state not clobbered
-			have = CHUNKSIZE - compression_stream.avail_out;
-			if( fwrite(outbuf, 1, have, dst_file->stream) != have || ferror(dst_file->stream) ) {
-				systemlog_error("compressFile: Failed writing to output file!");
-				nested_broken = true;
-				break;
-			}
-		} while (compression_stream.avail_out == 0);
-		assert(compression_stream.avail_in == 0);     // all input will be used
-
-	// Done when last data in file processed
-	} while (flush != Z_FINISH && !nested_broken);
-	assert(ret == Z_STREAM_END);        // stream will be complete
-
-	// Compression stop
-	if ( deflateEnd(&compression_stream) != Z_OK ) {
-		systemlog_error("compressFile: deflateEnd() failed!");
-	}
-	// Close files
-	sd_file_close(src_file->stream);
-	sd_file_close(dst_file->stream);
-	return success;
-}
-
-static void CompressTask(void* pvParam) {
-	static FILE_STRUCT src_file, dst_file;	// ~ 2048 bytes
-
-	// Check SD card presence exlicitly
-	if( BOX.sd.mounted ) {
-		while (true) {
-			// Find if source file is present
-			if( sd_find_file_by_extension(BOX.settings.measured_dir, ".json", src_file.path) ) {
-				// Create destination file by it's source name + extension
-				systemlog("CompressTask: got file available [%s]", src_file.path);
-				snprintf(dst_file.path, sizeof(dst_file.path), "%s.zip", src_file.path );
-				if( !sd_file_create(dst_file.path) ) {
-					systemlog_error("CompressTask: unable to create file [%s] !", dst_file.path);
-					vTaskDelay(2000 / portTICK_PERIOD_MS);
-					continue;
-				}
-				systemlog("CompressTask: output file [%s] created", dst_file.path);
-				// Do compression
-				compressFile(&src_file, &dst_file, Z_DEFAULT_COMPRESSION);	// Z_BEST_COMPRESSION
-				vTaskDelay(2000 / portTICK_PERIOD_MS);
-			}
-		}
-	}
-	BOX.xCompressTask = NULL;
-	vTaskDelete(NULL);
-}
 
 // Wi-Fi stack connection events handler
 static esp_err_t wifi_event_handler(void* ctx, system_event_t *event) {
@@ -575,8 +430,9 @@ static esp_err_t wifi_event_handler(void* ctx, system_event_t *event) {
 	return ESP_OK;
 }
 
-void initNVS(VIBRABOX_STRUCT *box) {
+void initNVS(VIBRABOX_S* box) {
 	NVSInit();
+	// Obtain device's unique ID (from internal SPI flash or generate the new one)
 	// Unique ID is meaningful for network and card writing purposes
 	if ( NVSKeyValueRead("serial_number", box->settings.SN, sizeof(box->settings.SN)) != ESP_OK ) {
 		// SN string: 4-symbol prefix + 36-symbol pseudo GUID + '\0' = 41 symbols
@@ -586,7 +442,7 @@ void initNVS(VIBRABOX_STRUCT *box) {
 	systemlog("Device serial number is [%s]", box->settings.SN);
 }
 
-void initFS(VIBRABOX_STRUCT *box) {
+void initFS(VIBRABOX_S* box) {
 	if( sd_init(&box->sd) ) {	// ! MICROSD LIB USES HSPI !
 		// Mountpoint root of VFS is "/sdcard/"
 		// Create subroot for current device based on it's GUID-made SN
@@ -607,23 +463,22 @@ void initFS(VIBRABOX_STRUCT *box) {
 	}
 }
 
-// Obtain device's unique ID (from internal SPI flash or generate the new one)
-void obtainSettings(VIBRABOX_STRUCT *box) {
-	// Find config file at SD ROOT
+
+// Find config file at SD ROOT
+void obtainSettings(VIBRABOX_S* box) {
 	if( box->sd.mounted ) {
 		char buffer[255];	// 4 * 255 bytes
 		// If any settings file is present then parse it
-		if( sd_find_file_by_extension(SD_BASE_ROOT, ".cfg", buffer) ) {
-			systemlog_success("Config is present: [%s]", buffer);
+		if( (box->settings.config_found = sd_find_file_by_extension(SD_BASE_ROOT, ".cfg", buffer)) == true ) {
+			// Common
+			sd_get_value_by_key(buffer, "description", box->settings.description);
 			// Wi-Fi settings
 			sd_get_value_by_key(buffer, "ssid", box->wifi.ssid);
 			sd_get_value_by_key(buffer, "pass", box->wifi.pass);
 			// HTTP posting settings
-			sd_get_value_by_key(buffer, "http_domain", box->send_server.domain);
-			sd_get_value_by_key(buffer, "http_port",   box->send_server.port);
-			sd_get_value_by_key(buffer, "http_route",  box->send_server.route);
-			// Other
-			sd_get_value_by_key(buffer, "description", box->settings.description);
+			sd_get_value_by_key(buffer, "http_domain", box->dest_server.domain);
+			sd_get_value_by_key(buffer, "http_port",   box->dest_server.port);
+			sd_get_value_by_key(buffer, "http_route",  box->dest_server.route);
 		} else {
 			systemlog_error("No config file on SD!");
 		}
@@ -635,16 +490,29 @@ void obtainSettings(VIBRABOX_STRUCT *box) {
 
 // Start SPI buses and sensors accordingly
 // ! USE HSPI ONLY WHEN SD IS NOT BEING USED: MOSI/GPIO_NUM_17, MISO/GPIO_NUM_5, SCLK/GPIO_NUM_16 !
-void startSensors(VIBRABOX_STRUCT *box) {
+void startSensors(VIBRABOX_S* box) {
 	// Start VSPI bus - MOSI is 21, MISO is 22, SCLK is 18
 	spi_bus_init(VSPI_HOST, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_18);
 	// Init first sensor, CS pin is 19
 	box->MPUs[0] = mpu_init(VSPI_HOST, GPIO_NUM_19);
 	// Init second sensor, CS pin is 23
-	box->MPUs[1] = mpu_init(VSPI_HOST, GPIO_NUM_23);
+	// box->MPUs[1] = mpu_init(VSPI_HOST, GPIO_NUM_23);
 }
 
-void initSystem(VIBRABOX_STRUCT *box) {
+void tellMeAboutYourself(VIBRABOX_S* box) {
+	char trueword[] = "\"YES\"";
+	char falseword[] = "\"NO\"";
+	systemlog("Info about that box:");
+	systemlog("- Serial Number: [\"%s\"];", box->settings.SN);
+	systemlog("- Card installed: [%s];", box->sd.mounted ? trueword : falseword);
+	if(box->sd.mounted) systemlog("- Card memory: [%humb / %humb];", box->sd.mbytes_free, box->sd.mbytes_total);
+	systemlog("- Config present: [%s];", box->settings.config_found ? trueword : falseword);
+	systemlog("- Description: [\"%s\"];", box->settings.description);
+	systemlog("- Wi-Fi: [\"%s\"/\"%s\"];", box->wifi.ssid, box->wifi.pass);
+	systemlog("- Backend: [\"%s\", \"%s\", \"%s\"];", box->dest_server.domain, box->dest_server.port, box->dest_server.route);
+}
+
+void initSystem(VIBRABOX_S* box) {
 	// Boot reasons for both cores
 	deviceGetResetReason(0, box->settings.br_cpu0);
 	deviceGetResetReason(1, box->settings.br_cpu1);
@@ -656,16 +524,18 @@ void initSystem(VIBRABOX_STRUCT *box) {
 	obtainSettings(box);
     // Obtain connected sensors and preinit them if they are present
 	startSensors(box);
+	// Print info about box
+	tellMeAboutYourself(box);
 }
 
-void rebootSystem(VIBRABOX_STRUCT *box) {
+void rebootSystem(VIBRABOX_S* box) {
 	systemlog_warn("Attempting to reboot a system!");
 	sd_uninit(&box->sd); // Uninit the SD card
 	deviceRestart();
 }
 
 // Create TCP stack and attemp to start wi-fi and connect to AP
-void initNetwork(VIBRABOX_STRUCT *box) {
+void initNetwork(VIBRABOX_S* box) {
 	tcpip_adapter_init();
 	box->wifi.events = xEventGroupCreate();
 	box->sntp_events = xEventGroupCreate();
@@ -675,16 +545,9 @@ void initNetwork(VIBRABOX_STRUCT *box) {
 	ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
 
 	wifi_config_t wifi_config = { .sta = { .ssid = "", .password = "", }, };
-	memcpy(
-		wifi_config.sta.ssid,
-		strlen(box->wifi.ssid) > 0 ? (uint8_t*) box->wifi.ssid : (uint8_t*) DEFAULT_WIFI_SSID,	// cast char array to uint8_t array
-		sizeof(wifi_config.sta.ssid)
-	);
-	memcpy(
-		wifi_config.sta.password,
-		strlen(box->wifi.pass) > 0 ? (uint8_t*) box->wifi.pass : (uint8_t*) DEFAULT_WIFI_PASS,
-		sizeof(wifi_config.sta.password)
-	);
+	memcpy( wifi_config.sta.ssid, (uint8_t*) box->wifi.ssid, sizeof(wifi_config.sta.ssid) );	// cast char array to uint8_t array
+	memcpy( wifi_config.sta.password, (uint8_t*) box->wifi.pass, sizeof(wifi_config.sta.password) );
+
 	ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 	ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config));
 	systemlog_warn("Starting Wi-Fi, SSID [%s] PASS [%s]", wifi_config.sta.ssid, wifi_config.sta.password);
@@ -692,33 +555,66 @@ void initNetwork(VIBRABOX_STRUCT *box) {
 }
 
 // Create FreeRTOS tasks and stack em at system schelduler
-void initApp(VIBRABOX_STRUCT *box) {
+void initApp(VIBRABOX_S* box) {
 	// Create queues with 1 almost always free place for buffering (while CPU is being overheaded for specific task)
-	// box->measuresQueue = xQueueCreate(1, sizeof(SENSORS_DATA_STRUCT));
-	// box->packetQueue   = xQueueCreate(1, sizeof(PACKET_STRUCT));
+	box->channelQueue = xQueueCreate(2, sizeof(CHANNEL_DATA_S));
+	box->writeQueue   = xQueueCreate(2, sizeof(CHANNEL_DATA_S));
 
 	// Working mode
-	box->settings.mode = mode_minuteman;
+	box->settings.mode = mode_nonstop;
 
 	// Counters
-	box->settings.created_count = 0;
-	box->settings.deleted_count = 0;
-	box->settings.sent_count = 0;
-
-	// Wait for SNTP to obtain time - otherwise timestamps would be taken from two last centuries
-	xEventGroupWaitBits(box->sntp_events, CONNECTED_BIT, false, true, portMAX_DELAY);
+	box->stats.created = 0;
+	box->stats.deleted = 0;
+	box->stats.sent = 0;
 
 	// Init FreeRTOS task variables in backward order
 	int kiloWORDsize = 1024 * 1;	// portSTACK_TYPE is uint8_t (1 byte) by default in freertos/portmacro.h
-	// xTaskCreatePinnedToCore(&SensorTask, "SensorTask", 10 * kiloWORDsize, NULL, 9, box->xSensorTask, 1);	// spawn on second core
-	// xTaskCreatePinnedToCore(&ProcessingTask, "ProcessingTask", 22 * kiloWORDsize, NULL, 5, box->xProcessingTask, 1);
-	// xTaskCreatePinnedToCore(&SDTask, "SDTask", 9 * kiloWORDsize, NULL, 5, box->xSDTask, 1);
-	xTaskCreatePinnedToCore(&MinuteManTask, "MinuteManTask", 22 * kiloWORDsize, NULL, 5, box->xMinuteManTask, 1);
-	xTaskCreatePinnedToCore(&HTTPTask, "HTTPTask", 22 * kiloWORDsize, NULL, 4, box->xHTTPTask, 0);
-	//// xTaskCreatePinnedToCore(&CompressTask, "CompressTask", 64 * kiloWORDsize, NULL, 4, box->xCompressTask, 0);
-	// box->timer_id = 1;
-	// box->timer = xTimerCreate("MinuteManTimer", pdMS_TO_TICKS(SECS_DELAY * 1000), pdTRUE, ( void * )box->minuteman_timer_id, &MinuteManTimer);
-	// if( xTimerStart( box->minuteman_timer, 10 ) != pdPASS ) systemlog_error("Minuteman timer start error!");
+
+	// Wait for SNTP to obtain time - otherwise timestamps would be taken from two last centuries
+	xEventGroupWaitBits(BOX.sntp_events, CONNECTED_BIT, false, true, portMAX_DELAY);
+
+	// Task that are always enabled
+	xTaskCreatePinnedToCore(&WatchTask, "WatchTask", 4 * kiloWORDsize, (void *) box, 2, box->xWatchTask, 0 );	// spawn on first core
+	xTaskCreatePinnedToCore(&ProcessingTask, "ProcessingTask", 10 * kiloWORDsize, (void *) box, 5, box->xProcessingTask, 1);
+	xTaskCreatePinnedToCore(&WriteTask, "WriteTask", 9 * kiloWORDsize, (void *) box, 5, box->xWriteTask, 1);
+	xTaskCreatePinnedToCore(&SendTask, "SendTask", 22 * kiloWORDsize, (void *) box, 4, box->xSendTask, 0);
+	// xTaskCreatePinnedToCore(&CompressTask, "CompressTask", 64 * kiloWORDsize, NULL, 4, box->xCompressTask, 0);
+
+	// Spawn task for each attached MPU sensor
+	char buffer[32];
+	for(int iter = 0; iter < COUNT(box->MPUs); iter++) {
+		if(box->MPUs[iter] == NULL) continue;	// skip if sensor isn't attached
+
+		// Create new channel meta description
+		box->channels_info[iter] = (CHANNEL_INFO_S*) malloc( sizeof(CHANNEL_INFO_S) );
+		if(box->channels_info[iter] == NULL) {
+			systemlog_error("Cannot allocate memory for [%d] channel meta!", iter);
+			break;
+		}
+		box->channels_info[iter]->name = iter;
+		box->channels_info[iter]->dtype = mpu9255_sensor;
+		box->channels_info[iter]->mtype = acc_fft_measure;
+		box->channels_info[iter]->freq = MPU_ACC_FREQ;
+		box->channels_info[iter]->window = 1;
+		snprintf(box->channels_info[iter]->descr, sizeof(box->channels_info[iter]->descr), "FFT-processed acceleration from MPU9255_%d", iter);
+
+		// Create new channel object
+		box->channels[iter] = (CHANNEL_S*) malloc( sizeof(CHANNEL_S) );
+		if(box->channels[iter] == NULL) {
+			systemlog_error("Cannot allocate memory for [%d] channel object!", iter);
+			break;
+		}
+		box->channels[iter]->data.info = box->channels_info[iter];
+		box->channels[iter]->device = box->MPUs[iter];
+		box->channels[iter]->pipe = &(box->channelQueue);
+
+		// Spawn a task for channel
+		buffer[0] = 0;
+		snprintf(buffer, sizeof(buffer), "ChannelTask_%d", iter);
+		xTaskCreatePinnedToCore(&ChannelTask, buffer, 4 * kiloWORDsize, (void *) (box->channels[iter]), 8, NULL, 1);	// spawn on second core
+	}
+
 }
 
 // Main APP enter point

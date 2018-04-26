@@ -35,11 +35,11 @@
 				 bytes_free;	// free capacity
 		uint16_t mbytes_total,
 				 mbytes_free;
-	} SD_STRUCT;
+	} SD_S;
 
-	bool sd_init(SD_STRUCT* card);
-	bool sd_uninit(SD_STRUCT* card);
-	void sd_card_getspace(SD_STRUCT* card);
+	bool sd_init(SD_S* card);
+	bool sd_uninit(SD_S* card);
+	void sd_card_getspace(SD_S* card);
 
 	bool sd_directory_exist(char* path);
 	bool sd_directory_create(char* path);

@@ -8,6 +8,6 @@
 		char ssid[32];
     	char pass[64];
 		EventGroupHandle_t events;	// stack events handling
-	} WIFI_CONTROLS_STRUCT;
+	} WIFI_S;
 
 #endif

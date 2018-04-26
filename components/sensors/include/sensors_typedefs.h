@@ -35,44 +35,37 @@
 		light_measure,
 	} MeasureType_t;
 
-	// Gyroscope data substructure
-	typedef struct {
-		uint16_t freq;	// 2 bytes - measure frequency
-	} GYRO_SUBSTRUCT;
+	// Strings representations for files
+	extern const char* sensors_typelist[];
+	extern const char* measures_typelist[];
+
 	// Acceleration data substructure
 	typedef struct {
-		uint16_t freq;	// 2 bytes - measure frequency
-		float x_array[1024];	// 1024 * 4 bytes
-		// float y_array[1024];
-		// float z_array[1024];
-	} ACC_SUBSTRUCT;
+		float array_x[1000];	// 1000 * 4 bytes
+		// float array_y[1000];
+		// float array_z[1000];
+	} ACCELERATION_S;
+
+	// Gyroscope data substructure
+	typedef struct {
+		float array_x[1000];	// 1000 * 4 bytes
+		// float array_y[1024];
+		// float array_z[1024];
+	} GYROSCOPE_S;
 
 	typedef struct {
-		uint16_t freq;	// 2 bytes - measure frequency
-	} COMPASS_SUBSTRUCT;
+		float array_x[100];	// 100 * 4 bytes
+		// float array_y[100];	// 100 * 4 bytes
+		// float array_z[100];	// 100 * 4 bytes
+	} COMPASS_S;
 
 	typedef struct {
-		uint16_t freq;	// 2 bytes - measure frequency
-	} TEMP_SUBSTRUCT;
+		float array[10];	// 10 * 4 bytes
+	} TEMPERATURE_S;
 
 	typedef struct {
-		uint16_t freq;	// 2 bytes - measure frequency
-	} PRESSURE_SUBSTRUCT;
-
-	typedef struct {
-		GYRO_SUBSTRUCT gyro;
-		ACC_SUBSTRUCT accel;
-		COMPASS_SUBSTRUCT comp;
-		TEMP_SUBSTRUCT temp;
-	} MPU_DATA_STRUCT;
-
-	typedef struct {
-		PRESSURE_SUBSTRUCT press;
-	} BMP_DATA_STRUCT;
-
-	typedef struct {
-		TEMP_SUBSTRUCT temp;
-	} DHT_DATA_STRUCT;
+		float array[100];	// 100 * 4 bytes
+	} PRESSURE_S;
 
 	// Stamps are FreeRTOS ticks since whole device started, one tick is 1ms (configured in Make SDK via menuconfig)
 	typedef struct {
@@ -81,30 +74,25 @@
 	} STAMPS_SUBSTRUCT;	// ~20+ bytes
 
 	typedef struct {
-		STAMPS_SUBSTRUCT stamps;
-		MPU_DATA_STRUCT mpu[2];
-		// BMP_DATA_STRUCT bmp[1];
-		// DHT_DATA_STRUCT dht[1];
-	} SENSORS_DATA_STRUCT;
+		uint8_t name;		// 1 byte - channel number on that box
+		uint16_t freq;		// 2 bytes - frequency of that channel
+		uint8_t window;		// 1 byte - channel window size in seconds
+		SensorType_t dtype;	// >= 4 bytes - device type
+		MeasureType_t mtype;// >= 4 bytes - measure type
+		char descr[64];		// 256 bytes - description
+	} CHANNEL_INFO_S;
 
 	typedef struct {
-		// Common fields
-		SensorType_t  sensor_type;
-		MeasureType_t measure_type;
-		uint8_t index;	// 1 byte
-		uint16_t freq;	// 2 bytes - measure frequency
-
-		STAMPS_SUBSTRUCT stamps;// ~20+ bytes
-		float average;			// 4 bytes - mean value across data array
-		// Variating bulks
-		union {
-			ACC_SUBSTRUCT accel;
-			TEMP_SUBSTRUCT temp;
-			PRESSURE_SUBSTRUCT press;
-		} data;
-	} PACKET_STRUCT;
-
-	extern const char* sensors_typelist[];
-	extern const char* measures_typelist[];
+		CHANNEL_INFO_S* info;	// 4 bytes - meta header reference
+		STAMPS_SUBSTRUCT ts;	// ~ 20+ bytes - timestamps
+		float av;				// 4 bytes - average data value
+		union {	// variating data parts
+			ACCELERATION_S 	accel;
+			GYROSCOPE_S		gyro;
+			PRESSURE_S 		press;
+			TEMPERATURE_S 	temp;
+			COMPASS_S		comp;
+		} measures;	// bytesize is a biggest possible union member's field size
+	} CHANNEL_DATA_S;
 
 #endif
