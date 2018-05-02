@@ -27,7 +27,15 @@
     #define systemlog_error(format, ... ) 	if(SYSTEM_LOGGING) printf(ANSI_COLOR_RED "[SYSTEM] " format ANSI_COLOR_RESET "\n", ##__VA_ARGS__)
     #define systemlog_ramleft() 			if(SYSTEM_LOGGING) printf(ANSI_COLOR_MAGENTA "[SYSTEM] RAM free: %d bytes" ANSI_COLOR_RESET "\n", esp_get_free_heap_size())
 
-	#define CONNECTED_BIT BIT0
+	#define WIFI_CONNECTED_BIT ( 1 << 0 )	// BIT_0
+	#define SNTP_GAIN_BIT ( 1 << 1 )
+	#define SPACE_ENOUGH_BIT ( 1 << 2 )
+	#define BIT_3 ( 1 << 3 )
+	#define BIT_4 ( 1 << 4 )
+	// #define CONNECTED_BIT BIT0
+
+	#define trueword "\"YES\""
+	#define falseword "\"NO\""
 
 	// System and functions
     void deviceInfo();

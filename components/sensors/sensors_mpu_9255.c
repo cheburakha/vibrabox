@@ -178,8 +178,8 @@ MPU_DEVICE_S* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 
 
 void mpu_read_data(MPU_DEVICE_S* mpu, float* dest) {
-	static const uint8_t tx_data[14] = {0x00};
-	static uint8_t rx_data[14];
+	const uint8_t tx_data[14] = {0x00};
+	uint8_t rx_data[14];
 
 	if(mpu == NULL) return;
 

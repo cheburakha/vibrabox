@@ -73,10 +73,18 @@
 					end;	// 10 bytes - end
 	} STAMPS_SUBSTRUCT;	// ~20+ bytes
 
+	// Channel working modes
+	typedef enum {
+		mode_nonstop = 0,	// non-stopping sensor polling
+		mode_minuteman = 1,	// ask sensor for window in seconds per every minute
+		mode_stopped = 2,	// measuring take off
+	} WorkMode_t;
+
 	typedef struct {
 		uint8_t name;		// 1 byte - channel number on that box
 		uint16_t freq;		// 2 bytes - frequency of that channel
 		uint8_t window;		// 1 byte - channel window size in seconds
+		WorkMode_t mode;
 		SensorType_t dtype;	// >= 4 bytes - device type
 		MeasureType_t mtype;// >= 4 bytes - measure type
 		char descr[64];		// 256 bytes - description

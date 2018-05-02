@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <regex.h>
 #include "driver/sdspi_host.h"
+#include "freertos/task.h"
 #include "helper.h"
 
 #include "microsd.h"
@@ -22,8 +23,7 @@ bool sd_init(SD_S* card) {
 		systemlog_warn("SD is already mounted!");
 		return true;
 	}
-
-	systemlog("Initializing SD using SPI ...");
+	// systemlog("Initializing SD using SPI ...");
 	memset( card, 0, sizeof(SD_S) );
 
 	sdmmc_host_t host = SDSPI_HOST_DEFAULT();
@@ -71,7 +71,7 @@ bool sd_init(SD_S* card) {
 			card->sectors_free = card->clusters_free * card->cluster_size;
 			card->bytes_free = card->sectors_free * card->sector_size;
 			card->mbytes_free = card->bytes_free / 1024 / 1024;
-			systemlog_warn("Card mounted at [%s], free/total [%hu/%hu] MB", SD_BASE_ROOT, card->mbytes_free, card->mbytes_total);
+			// systemlog_warn("Card mounted at [%s], free/total [%hu/%hu] MB", SD_BASE_ROOT, card->mbytes_free, card->mbytes_total);
 		} else {
 			systemlog_error("Couldn't get free size of card!");
 		}
@@ -224,6 +224,7 @@ bool sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
 	char currentpath[SD_MAXPATH];
 
 	while( (entry = readdir(directory)) != NULL ) {
+		vTaskDelay(1 / portTICK_PERIOD_MS);
 		// Skip symlinks
 		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
 		// Skip dirs
@@ -413,6 +414,7 @@ int sd_files_delete_by_match(char* dirpath, char* mask) {
 	struct dirent *entry;
 	char path[SD_MAXPATH];
     while( (entry = readdir(directory)) != NULL ) {
+		vTaskDelay(5 / portTICK_PERIOD_MS);
 		// Skip symlinks and dirs
 		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
 		if( entry->d_type == DT_DIR ) continue;
@@ -435,6 +437,7 @@ int sd_files_delete_blanks(char* dirpath) {
 	struct stat st;
 
 	while( (entry = readdir(directory)) != NULL ) {
+		vTaskDelay(5 / portTICK_PERIOD_MS);
 		// Skip symlinks and dirs
 		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
 		if( entry->d_type == DT_DIR ) continue;
@@ -458,6 +461,7 @@ int sd_directory_clear(char* dirpath) {
 	struct dirent *entry;
 	char path[SD_MAXPATH];
 	while( (entry = readdir(directory)) != NULL ) {
+		vTaskDelay(5 / portTICK_PERIOD_MS);
 		// Skip symlinks and dirs
 		if( strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0 ) continue;
 		snprintf(path, sizeof(path), "%s/%s", dirpath, entry->d_name);

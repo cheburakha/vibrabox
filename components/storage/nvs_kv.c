@@ -26,7 +26,6 @@ esp_err_t NVSKeyValueRead(char* nvs_key, char* dest_string, size_t dest_size) {
 	nvs_handle flash_handler;
 	esp_err_t ret = nvs_open(DEFAULT_NAMESPACE, NVS_READONLY, &flash_handler);
 	if (ret == ESP_OK) {
-		systemlog("Reading serial number from NVS ...\n");
 		// Try to get value from device's internal flash (NVS) by it's paired key
 		ret = nvs_get_str(flash_handler, nvs_key, dest_string, &dest_size);
 		switch (ret) {

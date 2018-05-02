@@ -15,6 +15,7 @@ struct tm timeinfo = { 0 };
 char strftime_buf[64];
 long long ticks_when_synced = 0;
 
+
 long long whatTicksSinceStart() {
 	long long start_ticks = xTaskGetTickCount();
 	return start_ticks;
@@ -66,30 +67,25 @@ char* getDateByMask(/* char* mask */) {
 }
 
 // Load current time from SNTP server when connected to wi-fi network
-void initTimeSystem(EventGroupHandle_t* wifi_events, EventGroupHandle_t* sntp_events) {
-	int sntp_attemp = 0;
+void initTimeSystem(EventGroupHandle_t* system_events) {
+	if( (xEventGroupGetBits(*system_events) & SNTP_GAIN_BIT) != 0 ) return;
 
-	// Wait to be connected to wi-fi
-	xEventGroupWaitBits(*wifi_events, CONNECTED_BIT, false, true, portMAX_DELAY);
-
-	printf("Initializing SNTP..\n");
+	systemlog_warn("Initializing SNTP ...");
 	sntp_setoperatingmode(SNTP_OPMODE_POLL);
 	sntp_setservername(0, DEFAULT_SNTP_HOST);
 	sntp_init();
 
 	// HACK: KOSTYL TM, not mine - wait for time to be set
+	int sntp_attemp = 0;
 	while(timeinfo.tm_year < (2016 - 1900) && ++sntp_attemp < DEFAULT_SNTP_RETRY_COUNT) {
-		printf("Waiting for system time to be set... (%d/%d)\n", sntp_attemp, DEFAULT_SNTP_RETRY_COUNT);
-
+		systemlog("Waiting for time to be set... [%d/%d]", sntp_attemp, DEFAULT_SNTP_RETRY_COUNT);
 		// Update global UNIX time, update global local time and assign to synced UNIX time
 		unixtime_synced = whatCurrentUnixTimeIs();
 		ticks_when_synced = whatTicksSinceStart();
-
 		vTaskDelay(1000 / portTICK_RATE_MS);
 	}
-	printf("Time gained! No TZ specified\n");
-	printf("Unix rawtime is: %ld\n", unixtime_now);
-	printf("Today is: %s\n", getDateByMask());
-
-	xEventGroupSetBits(*sntp_events, CONNECTED_BIT);
+	// No TZ specified for now
+	// applyTimezone();
+	systemlog_success("Time gained, today is: [%s]", getDateByMask());
+	xEventGroupSetBits(*system_events, SNTP_GAIN_BIT);
 }
