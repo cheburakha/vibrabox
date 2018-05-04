@@ -3,15 +3,18 @@
 
 	// SNTP settings
 	#define DEFAULT_SNTP_HOST "ntp2.stratum2.ru" // "pool.ntp.org"
-	#define DEFAULT_SNTP_RETRY_COUNT 120
+	#define DEFAULT_SNTP_RETRY_COUNT 180
 	// SD writing settings
-	#define SETTINGS_FILESIZE_LIMIT 	256 * 1024	// 0.25 megabytes
-	#define SETTINGS_FREESPACE_OFFSET	3 * 1024	// in megabytes
+	#define SETTINGS_FILESIZE_LIMIT 	320 * 1024	// 0.3 megabytes
+	#define SETTINGS_FREESPACE_OFFSET	3700	// in megabytes, for 4gb full capacity is ~3839mb
 
-	#define HTTP_RETRY_DELAY 20 * 1000	// ms
+	#define WATCH_DELAY 10 * 1000	// ms
 
-	#define SECS_WINDOW 4	// must be a power of two
-	#define SECS_DELAY 55
+	#define HTTP_NEXT_DELAY	 2 * 1000
+	#define HTTP_RETRY_DELAY 20 * 1000
+
+	#define DEFAULT_WINDOW_SECS 4	// must be a power of two
+	#define DEFAULT_DELAY_SECS 60
 
 	typedef struct {
 		unsigned int created;	// 4 bytes - total files created
