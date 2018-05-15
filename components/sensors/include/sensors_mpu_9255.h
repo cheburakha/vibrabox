@@ -68,6 +68,15 @@
 	    MPU9255_VERS = 0x73,
 	} MPU_VERSIONS;
 
+	typedef struct {
+		uint16_t acc_x;
+		uint16_t acc_y;
+		uint16_t acc_z;
+		uint16_t gyro_x;
+		uint16_t gyro_y;
+		uint16_t gyro_z;
+	} RAW_MPU_DATA;
+
 	// Struct object definition for 10DOF MPU sensor devices
 	typedef struct {
 	    spi_host_device_t spi_bus;
@@ -75,6 +84,10 @@
 		spi_device_handle_t spi_device;
 		spi_transaction_t transacton_read,
 						  transacton_write;
+		uint8_t tx_data[14],
+		 		rx_data[14];
+		RAW_MPU_DATA raw_data;
+		float acc_scale;
 	    // Calibration purposes
 	    float accel_offsets[3];	// 3 * 4 bytes
 	    float gyro_offsets[3];	// 3 * 4 bytes
@@ -87,6 +100,6 @@
 	MPU_DEVICE_S* mpu_init(spi_host_device_t spi_host, int cs_pin);
 	esp_err_t mpu_uninit(MPU_DEVICE_S* mpu);
 
-	void mpu_read_data(MPU_DEVICE_S* mpu, float* dest);
-
+	void mpu_read_data(MPU_DEVICE_S* mpu);
+	uint16_t mpu_get_acc(MPU_DEVICE_S* mpu);
 #endif

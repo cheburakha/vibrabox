@@ -4,7 +4,7 @@
 	#include <stdint.h>
 	#include <string.h>
 
-	#define SPI_BUS_SPEED 	20*1000*1000 // total in MHz
+	#define SPI_BUS_SPEED 	10*1000*1000 // total in MHz
 	#define I2C_PIN_SDA 	21
 	#define I2C_PIN_CLK 	22
 	#define I2C_FREQ_HZ 	1000         // I2C master clock frequency
@@ -41,7 +41,7 @@
 
 	// Acceleration data substructure
 	typedef struct {
-		float array_x[1000];	// 1000 * 4 bytes
+		uint16_t array_x[1000];	// 1000 * 2 bytes
 		// float array_y[1000];
 		// float array_z[1000];
 	} ACCELERATION_S;
@@ -67,12 +67,6 @@
 		float array[100];	// 100 * 4 bytes
 	} PRESSURE_S;
 
-	// Stamps are FreeRTOS ticks since whole device started, one tick is 1ms (configured in Make SDK via menuconfig)
-	typedef struct {
-		long double start,	// 10 bytes - measurement start UNIX time, ms precision, UTC+0 (default) - start
-					end;	// 10 bytes - end
-	} STAMPS_SUBSTRUCT;	// ~20+ bytes
-
 	// Channel working modes
 	typedef enum {
 		mode_nonstop = 0,	// non-stopping sensor polling
@@ -81,7 +75,6 @@
 	} WorkMode_t;
 
 	typedef struct {
-		int name;		// 4 byte - channel number on that box
 		int freq;	// 2 bytes - frequency of that channel
 		int window;		// 4 byte - channel window size in seconds
 		WorkMode_t mode;
@@ -91,20 +84,16 @@
 	} CHANNEL_INFO_S;
 
 	typedef struct {
-		CHANNEL_INFO_S* info;	// 4 bytes - meta header reference
-		STAMPS_SUBSTRUCT ts;	// ~ 20+ bytes - timestamps
-		union {	// variating data parts
-			ACCELERATION_S 	accel;
-			GYROSCOPE_S		gyro;
-			PRESSURE_S 		press;
-			TEMPERATURE_S 	temp;
-			COMPASS_S		comp;
-		} measures;	// bytesize is a biggest possible union member's field size
+		int name;		// 4 byte - channel number on that box
+		long double start,	// 10 bytes - measurement start UNIX time, ms precision, UTC+0 (default) - start
+					end;	// 10 bytes - end
+		uint16_t values[1000];	// 1000 * 2 bytes
 	} CHANNEL_DATA_S;
 
 	typedef struct {
-		CHANNEL_INFO_S* info;	// 4 bytes - meta header reference
-		STAMPS_SUBSTRUCT ts;	// ~ 20+ bytes - timestamps
+		int name;				// 4 byte - channel number on that box
+		long double start,	// 10 bytes - measurement start UNIX time, ms precision, UTC+0 (default) - start
+					end;	// 10 bytes - end
 		float av;				// 4 bytes - average data value
 		float values[2000];		// big enough to carry 4s FFT of 1kHz sensor
 	} WRITE_DATA_S;
