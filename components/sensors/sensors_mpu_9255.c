@@ -198,11 +198,11 @@ void mpu_read_data(MPU_DEVICE_S* mpu) {
     ESP_ERROR_CHECK( spi_device_transmit( mpu->spi_device, &(mpu->transacton_read) ) );
 
 	mpu->raw_data.acc_x = ((uint16_t)mpu->rx_data[2] << 8) | mpu->rx_data[3];	// shift bytes and do bitwise AND
-	mpu->raw_data.acc_y = ((uint16_t)mpu->rx_data[0] << 8) | mpu->rx_data[1];
-	mpu->raw_data.acc_z = ((uint16_t)mpu->rx_data[4] << 8) | mpu->rx_data[5];
-
-	mpu->raw_data.gyro_x = -(((uint16_t)mpu->rx_data[8] << 8) | mpu->rx_data[9]);
-	mpu->raw_data.gyro_y = -(((uint16_t)mpu->rx_data[10] << 8) | mpu->rx_data[11]);
-	mpu->raw_data.gyro_z = ((uint16_t)mpu->rx_data[12] << 8) | mpu->rx_data[13];
+	// mpu->raw_data.acc_y = ((uint16_t)mpu->rx_data[0] << 8) | mpu->rx_data[1];
+	// mpu->raw_data.acc_z = ((uint16_t)mpu->rx_data[4] << 8) | mpu->rx_data[5];
+	//
+	// mpu->raw_data.gyro_x = -(((uint16_t)mpu->rx_data[8] << 8) | mpu->rx_data[9]);
+	// mpu->raw_data.gyro_y = -(((uint16_t)mpu->rx_data[10] << 8) | mpu->rx_data[11]);
+	// mpu->raw_data.gyro_z = ((uint16_t)mpu->rx_data[12] << 8) | mpu->rx_data[13];
     // *dest = (float) ( (mpu->rx_data[2] << 8) | mpu->rx_data[3] ) / 16384.0;
 }
