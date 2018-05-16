@@ -44,7 +44,7 @@ typedef struct {
 
 static TCP_CLIENT_S HTTP_CLIENT;
 static char HTTP_REQUEST[1400];	// should be less 1500 cause of TCP MTU, whoops
-#define etalon_read_delay_ms 5
+#define etalon_read_delay_ms 2
 #define etalon_write_delay_ms 3
 #define TIMEOUT_SECONDS 180
 

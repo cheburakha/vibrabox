@@ -147,6 +147,11 @@ static void WatchTask(void* pvParam) {
 		}
 		if( (xEventGroupGetBits(BOX.system_events) & SPACE_ENOUGH_BIT) == 0 ) xEventGroupSetBits(BOX.system_events, SPACE_ENOUGH_BIT);
 
+		if(BOX.stats.unsuccessful > HTTP_UNSUCCESSFUL_LIMIT) {
+			systemlog_warn("Device might be misconnected - restarting ...");
+			rebootSystem();
+		}
+
 		// Call card printing only after checking freespace
 		systemlog_info("Files: created [%u], sent [%u], deleted [%u]", BOX.stats.created, BOX.stats.sent, BOX.stats.deleted);
 		systemlog_info("Memory: RAM [%d], Card [%humb / %humb]", esp_get_free_heap_size(), BOX.sd.mbytes_free, BOX.sd.mbytes_total);
@@ -337,10 +342,8 @@ static void WriteTask(void* pvParam) {
 
 	// Check SD card presence exlicitly
 	while(BOX.sd.mounted) {
-		xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT, false, true, portMAX_DELAY);
-
-		// Perform only if enough memory amount remains
-		xEventGroupWaitBits(BOX.system_events, SPACE_ENOUGH_BIT, false, true, portMAX_DELAY);
+		// Perform only if enough memory amount remains and time has synced
+		xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT | SPACE_ENOUGH_BIT, false, true, portMAX_DELAY);
 
 		// Task awaits measures struct data from queue pipe for 5000ms
 		if( !xQueueReceive(writeQueue, &wdata, 10000) ) {
@@ -391,8 +394,7 @@ static void WriteTask(void* pvParam) {
 		}
 
 		// Add new data to file
-		sd_file_append(writing_file.stream, "{\"ch\":\"%d\",\"ts\":%.3Lf,\"te\":%.3Lf,\"av\":%.1f,", wdata.name, wdata.start, wdata.end, wdata.av
-		);
+		sd_file_append(writing_file.stream, "{\"ch\":\"%d\",\"ts\":%.3Lf,\"av\":%.1f,", wdata.name, wdata.start, wdata.av);
 
 		sd_file_append(writing_file.stream, "\"dt\":[%.1f", wdata.values[0]);
 		for(iter = 1; iter < quantity / 2; iter++) // pick a half of FFT output
@@ -430,21 +432,19 @@ static void NetworkTask(void* pvParam) {
 	static char bufpath[SD_MAXPATH],	// 1020 bytes
 				response[512];	// 2048 bytes
 	static char* fn = NULL;
-	static bool gotfile = false,
-				gotwifi = false;
 
 	while(true) {
-		// Find first occurence file by ".json" extension
-		gotfile = sd_find_file_by_extension(BOX.settings.measured_dir, ".json", sending_file.path);
-		gotwifi = ((xEventGroupGetBits(BOX.system_events) & WIFI_CONNECTED_BIT ) != 0);
+		// Attemp to send only if network connection is present
+		xEventGroupWaitBits(BOX.system_events, WIFI_CONNECTED_BIT, false, true, portMAX_DELAY);
 
-		// Search for finished file and check WiFi is connected
-		if( gotfile && gotwifi ) {
+		// Search for first occurence file by ".json" extension (finished file)
+		if( sd_find_file_by_extension(BOX.settings.measured_dir, ".json", sending_file.path) ) {
 			fn = sd_extract_filename(sending_file.path);
 			systemlog("Sending [%s] ...", fn);
 
 			// Send that file to backend and rename it's extension if sending is successful
 			if( HTTP_SendTextFile(&BOX.dest_server, &sending_file, response, sizeof(response) ) ) {
+				BOX.stats.unsuccessful = 0;
 				// File received
 				if( strstr(response, RESPONSE_RECEIVED) != NULL ) {
 					systemlog_success("Sent [%s]", fn);
@@ -467,14 +467,12 @@ static void NetworkTask(void* pvParam) {
 					vTaskDelay(HTTP_RETRY_DELAY / portTICK_PERIOD_MS);
 				}
 			} else {
-				systemlog_warn("Failed to send [%s], retry in [%d] s ...", fn, HTTP_RETRY_DELAY/1000);
+				BOX.stats.unsuccessful++;
+				systemlog_warn("Failed to send [%s], attemps [%u/%d], wait [%d] s ...", fn, BOX.stats.unsuccessful, HTTP_UNSUCCESSFUL_LIMIT, HTTP_RETRY_DELAY/1000);
 				vTaskDelay(HTTP_RETRY_DELAY / portTICK_PERIOD_MS);
 			}
 		} else {
-			systemlog_warn(
-				"FILE [%s], WIFI [%s] - wait [%d] s ...",
-				gotfile ? TRUEWORD : FALSEWORD, gotwifi ? TRUEWORD : FALSEWORD, HTTP_RETRY_DELAY/1000
-			);
+			systemlog_warn("Nothing to send - wait [%d] s ...", HTTP_RETRY_DELAY/1000);
 			vTaskDelay(HTTP_RETRY_DELAY / portTICK_PERIOD_MS);
 		}
 	}
@@ -651,7 +649,7 @@ void initApp() {
 	if(pdPASS != xTaskCreatePinnedToCore(&ChannelsTask, "ChannelsTask", 4 * kiloWORD, (void *) NULL, 8, BOX.xChannelsTask, 1)) systemlog_error("Cannot start Channel !");
 	if(pdPASS != xTaskCreatePinnedToCore(&ProcessingTask, "ProcessingTask", 8 * kiloWORD, NULL, 6, BOX.xProcessingTask, 1)) systemlog_error("Cannot start Proccessing !");
 	if(pdPASS != xTaskCreatePinnedToCore(&WriteTask, "WriteTask", 12 * kiloWORD, NULL, 6, BOX.xWriteTask, 1)) systemlog_error("Cannot start Write !");
-	if(pdPASS != xTaskCreatePinnedToCore(&NetworkTask, "NetworkTask", 10 * kiloWORD, NULL, 4, BOX.xNetworkTask, 0)) systemlog_error("Cannot start Network !");
+	if(pdPASS != xTaskCreatePinnedToCore(&NetworkTask, "NetworkTask", 8 * kiloWORD, NULL, 4, BOX.xNetworkTask, 0)) systemlog_error("Cannot start Network !");
 	// xTaskCreatePinnedToCore(&CompressTask, "CompressTask", 64 * kiloWORDsize, (void *) box, 4, BOX.xCompressTask, 0);
 
 }
