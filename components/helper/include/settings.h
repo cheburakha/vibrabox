@@ -2,11 +2,11 @@
     #define SETTINGS_H_
 
 	// SNTP settings
-	#define DEFAULT_SNTP_HOST "pool.ntp.org" // "ntp2.stratum2.ru"
+	#define DEFAULT_SNTP_HOST "ntp2.stratum2.ru" // "pool.ntp.org"
 	#define DEFAULT_SNTP_RETRY_COUNT 180
 	// SD writing settings
 	#define SETTINGS_FILESIZE_LIMIT 	320 * 1024	// 0.3 megabytes
-	#define SETTINGS_FREESPACE_OFFSET	500			// in megabytes, for 4gb full capacity is ~3839mb
+	#define SETTINGS_FREESPACE_OFFSET	3700	// in megabytes, for 4gb full capacity is ~3839mb
 
 	#define WATCH_DELAY 10 * 1000	// ms
 
@@ -25,7 +25,7 @@
     typedef struct {
 		// Strings for stats and settings
     	char SN[41];			// unique serial number string
-		bool config_isfound;
+		bool config_found;
 		char description[64];	// description (place of device location etc)
 		char br_cpu0[32];		// bootreason on first CPU core
 		char br_cpu1[32];		// on second CPU core

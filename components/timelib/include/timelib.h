@@ -3,11 +3,11 @@
 #ifndef TIMELIB_H_
     #define TIMELIB_H_
 
-	long long TicksSinceStart();
+	long long whatTicksSinceStart();
 	void applyTimezone();
 
-	time_t CurrentUnixTime();
-	long double CurrentMSTime();
+	time_t whatCurrentUnixTimeIs();
+	long double whatCurrentMilliTimeIs();
 
 	char* getDateByMask(/* char* mask */);
 	void initTimeSystem(EventGroupHandle_t* system_events);

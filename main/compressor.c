@@ -1,6 +1,6 @@
 // #define CHUNKSIZE 16384
 //
-// bool compressFile(FILE_OBJ_S* src_file, FILE_OBJ_S* dst_file, int compressionLevel) {
+// bool compressFile(FILE_STRUCT* src_file, FILE_STRUCT* dst_file, int compressionLevel) {
 // 	// Variables
 // 	bool success = false;
 // 	unsigned char inbuf[CHUNKSIZE], outbuf[CHUNKSIZE];
@@ -86,7 +86,7 @@
 // }
 //
 // static void CompressTask(void* pvParam) {
-// 	static FILE_OBJ_S src_file, dst_file;	// ~ 2048 bytes
+// 	static FILE_STRUCT src_file, dst_file;	// ~ 2048 bytes
 //
 // 	// Check SD card presence exlicitly
 // 	if( BOX.sd.mounted ) {

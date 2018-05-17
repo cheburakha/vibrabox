@@ -27,8 +27,6 @@ bool sd_init(SD_S* card) {
 	memset( card, 0, sizeof(SD_S) );
 
 	sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-	host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
-
 	sdspi_slot_config_t slot_config = SDSPI_SLOT_CONFIG_DEFAULT();
 	slot_config.gpio_miso = PIN_NUM_MISO;
 	slot_config.gpio_mosi = PIN_NUM_MOSI;
@@ -42,8 +40,7 @@ bool sd_init(SD_S* card) {
 	// formatted in case when mounting fails.
 	esp_vfs_fat_sdmmc_mount_config_t mount_config = {
 		.format_if_mount_failed = false,
-		.max_files = 5,
-		.allocation_unit_size = 8 * 1024
+		.max_files = 5
 	};
 
 	// Use settings defined above to initialize SD card and mount FAT filesystem.
@@ -219,10 +216,11 @@ bool sd_path_ends_with(char* path, char * suffix) {
 bool sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
 	bool isfound = false;
 	dst_name[0] = 0; // clear string
-	DIR* directory = opendir(dirpath);
-    if( !sd_check_dirstream(directory) ) return isfound;// false
 
-	struct dirent* entry;	// pointer for directory entry
+	DIR* directory = opendir(dirpath);
+    if( !sd_check_dirstream(directory) ) return isfound;
+
+	struct dirent *entry;	// pointer for directory entry
 	char currentpath[SD_MAXPATH];
 
 	while( (entry = readdir(directory)) != NULL ) {
@@ -366,19 +364,12 @@ bool sd_file_rename(char* old_path, char* new_path) {
 	return renamed;
 }
 
-char* sd_extract_filename(char* fullpath) {
-	// search for last occurence of slash symbol in string
-	char* lastslash = strrchr(fullpath, '/');
-    return (!lastslash || lastslash == fullpath) ? NULL : (lastslash+1);
-}
-
-void sd_copy_filename(char* fullpath, char* dst_name) {
-	// search for filename in string
-	dst_name[0] = 0;
-	char* fn = sd_extract_filename(fullpath);
-    if(fn != NULL) {
-		strcpy(dst_name, fn);
-	} else return;
+void sd_extract_filename(char* fullpath, char* dst_name) {
+	char *lastslash = strrchr(fullpath, '/');	// search for last occurence of slash symbol in string
+    if(!lastslash || lastslash == fullpath) {
+		dst_name = NULL;
+		return;
+	} else strcpy(dst_name, lastslash + 1);
 }
 
 bool sd_directory_rename(char* old_path, char* new_path) {

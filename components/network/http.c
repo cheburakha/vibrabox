@@ -22,7 +22,7 @@ static const char HTTP_ACCEPT[] = "Accept: */*";
 static const char HTTP_CACHE[]	= "Cache-Control: no-cache";
 static const char HTTP_CLEN[] 	= "Content-Length:";	// mandatory for CGI
 static const char HTTP_CTYPEM[] = "Content-Type: multipart/form-data; boundary=";
-static const char HTTP_CBOUND[] = "----------------31063722920652";	// arbitrary, up to 70 symbols, mandatory '--' at start
+static const char HTTP_CBOUND[] = "----------------------------31063722920652";	// arbitrary, up to 70 symbols, mandatory '--' at start
 static const char HTTP_CDISP_CNAME[] = "Content-Disposition: form-data; name=\"file_data\"; filename=";
 static const char HTTP_CTYPET[]		 = "Content-Type: text/plain";
 
@@ -43,10 +43,10 @@ typedef struct {
 } TCP_CLIENT_S;
 
 static TCP_CLIENT_S HTTP_CLIENT;
-static char HTTP_REQUEST[1400];	// should be less 1500 cause of TCP MTU, whoops
-#define etalon_read_delay_ms 5
-#define etalon_write_delay_ms 3
-#define TIMEOUT_SECONDS 180
+
+static char HTTP_REQUEST[2048];	// should be less 1500 cause of TCP MTU, whoops
+static char HTTP_RESPONSE[512];
+static char filename[64];
 
 //
 void clientClear(TCP_CLIENT_S* client_obj) {
@@ -69,6 +69,29 @@ bool clientSetUnblocking(TCP_CLIENT_S* client_obj, bool unblock) {
 	return isset;
 }
 
+// Check socket's I/O descriptors for ready/write operations
+int clientUpdate(TCP_CLIENT_S* client_obj, int timeout_secs) {
+	// Clear all descriptors
+	FD_ZERO(&client_obj->readset);
+	FD_ZERO(&client_obj->writeset);
+	FD_ZERO(&client_obj->excepset);
+
+	FD_SET(client_obj->fd, &client_obj->readset);
+	FD_SET(client_obj->fd, &client_obj->writeset);
+	FD_SET(client_obj->fd, &client_obj->excepset);
+	// Last select invoke may break timeout substruct (it places values that left upon timeout if ready) - refill them before
+	client_obj->timeout.tv_sec = timeout_secs;
+	client_obj->timeout.tv_usec = 0;
+	// Select uses maximum descriptor plus one
+	int res = select(client_obj->fd + 1, &client_obj->readset, &client_obj->writeset, &client_obj->excepset, &client_obj->timeout);
+	if(res < 0) {
+		systemlog_error("Socket selecting fail!");
+		perror("Error is: ");
+		return res; // -1 while select errors
+	}
+	return res;
+}
+
 //
 bool clientSocketCreate(TCP_CLIENT_S* client_obj) {
 	int ret = socket(client_obj->resolved_server->ai_family, client_obj->resolved_server->ai_socktype, 0);
@@ -76,13 +99,6 @@ bool clientSocketCreate(TCP_CLIENT_S* client_obj) {
 		systemlog_error("Failed to allocate socket!");
 		perror("Error is: ");
 	} else client_obj->fd = ret;
-
-	// Set SO_LINGER opt for the new client socket
-	struct linger l_opt;
-	l_opt.l_onoff = 1;	// on
-	l_opt.l_linger = TIMEOUT_SECONDS;
-	setsockopt(client_obj->fd, SOL_SOCKET, SO_LINGER, &l_opt, sizeof l_opt);
-
 	return (ret >= 0);
 }
 
@@ -104,97 +120,42 @@ bool clientSocketClose(TCP_CLIENT_S* client_obj) {
 }
 
 //
-int clientSend(TCP_CLIENT_S* client_obj, char* src_buffer, const size_t src_length, const int timeout_secs) {
-	int ret;
-	int sent_total = 0;
-	int loopsafe = timeout_secs * (1000 / etalon_write_delay_ms);	// each attempt is 10ms, total in secs
-
-	// Write if available
-	while( (sent_total < src_length) && (loopsafe > 0) ) {
-		FD_ZERO(&client_obj->readset);	// build writeset
-		FD_SET(client_obj->fd, &client_obj->writeset);
-		// Last select invoke may break timeout substruct (it places values that left upon timeout if ready) - refill them before
-		client_obj->timeout.tv_sec = timeout_secs;
-		client_obj->timeout.tv_usec = 0;
-		// Select uses maximum descriptor plus one - check socket's I/O descriptors for ready/write operations
-		ret = select(client_obj->fd + 1, NULL, &client_obj->writeset, NULL, &client_obj->timeout);
-		if(ret < 0) {
-			systemlog_error("Socket selecting fail!");
-			perror("Error is: ");
-			return ret; // -1 while select errors
-		} else if(ret == 0) {
-			systemlog_error("Socket writing timeout!");
-			return ret;	// 0 while timeout
-		}
-		if( !FD_ISSET(client_obj->fd, &client_obj->writeset) ) {
-			systemlog_error("Socket write isn't available!");	// timeout actually
-			return 0;
-		}
-
-		// Send
-		ret = send(client_obj->fd, src_buffer + sent_total, src_length - sent_total, 0);	// 0 for flags
-		if(ret < 0) {	// -1 is failure
-			loopsafe--;
-			if( (errno == EAGAIN) || (errno == EWOULDBLOCK) ) {	// non-blocking failure - try again
-				// systemlog_warn("Socket not ready...");
-				vTaskDelay(etalon_write_delay_ms / portTICK_PERIOD_MS);
-				continue;
-			} else {	// other failure - stop sending
-				systemlog_error("Write failed!");
-				perror("Error is: ");
-				break;
-			}
-		} else if(ret == 0) {
-			systemlog_error("Socket writing closed!");
-			break;
-		} else {	// got some write
-			loopsafe = timeout_secs * (1000 / etalon_write_delay_ms);
-			sent_total += ret;
-		}
-	}
-	if(loopsafe <= 0) systemlog_warn("Socket writing timeout!");
-	return sent_total;
-}
-
-//
 int clientReceive(TCP_CLIENT_S* client_obj, char* dest_buffer, const size_t dest_length, const int timeout_secs) {
 	int ret;
 	int recv_total = 0;
-	int loopsafe = timeout_secs * (1000 / etalon_read_delay_ms);	// each attempt is 10ms, total in secs
-
-	bzero(dest_buffer, dest_length);	// fill buffer string with zeroes
-
+	int loopsafe = timeout_secs * 10;	// each attempt is 100ms, total in secs
+	// Build readset
+    FD_ZERO(&client_obj->readset);
+    FD_SET(client_obj->fd, &client_obj->readset);
+	// Last select invoke may break timeout substruct (it places values that left upon timeout if ready) - refill them before
+	client_obj->timeout.tv_sec = timeout_secs;
+	client_obj->timeout.tv_usec = 0;
+	// Select uses maximum descriptor plus one
+    ret = select(client_obj->fd + 1, &client_obj->readset, NULL, NULL, &client_obj->timeout);
+	if(ret < 0) {
+		systemlog_error("Socket selecting fail!");
+		perror("Error is: ");
+		return ret; // -1 while select errors
+	} else if(ret == 0) {
+		systemlog_error("Socket receiving timeout!");
+		return ret;	// 0 while timeout
+	}
+	// Check if socket is ready to receive
+	if( !FD_ISSET(client_obj->fd, &client_obj->readset) ) {
+		systemlog_error("Socket receiving not available!");	// timeout actually
+		return 0;
+	} else {
+		// systemlog("Socket reading ready");
+		bzero(dest_buffer, dest_length);	// fill buffer string with zeroes
+	}
 	// Read if available
 	while( (recv_total < dest_length - 1) && (loopsafe > 0) ) {
-		// Build readset
-		FD_ZERO(&client_obj->readset);
-		FD_SET(client_obj->fd, &client_obj->readset);
-		// Last select invoke may break timeout substruct (it places values that left upon timeout if ready) - refill them before
-		client_obj->timeout.tv_sec = timeout_secs;
-		client_obj->timeout.tv_usec = 0;
-		// Select uses maximum descriptor plus one
-		ret = select(client_obj->fd + 1, &client_obj->readset, NULL, NULL, &client_obj->timeout);
-		if(ret < 0) {
-			systemlog_error("Socket selecting fail!");
-			perror("Error is: ");
-			return ret; // -1 while select errors
-		} else if(ret == 0) {
-			systemlog_error("Socket receiving timeout!");
-			return ret;	// 0 while timeout
-		}
-		// Check if socket is ready to receive
-		if( !FD_ISSET(client_obj->fd, &client_obj->readset) ) {
-			systemlog_error("Socket receiving not available!");	// timeout actually
-			return 0;
-		}
-
-		// Receive
 		ret = recv(client_obj->fd, dest_buffer + recv_total, dest_length - 1 - recv_total, 0);
 		if(ret < 0) {	// -1 is failure
 			loopsafe--;
 			if( (errno == EAGAIN) || (errno == EWOULDBLOCK) ) {	// non-blocking failure - try again
 				// systemlog_warn("Socket not ready...");
-				vTaskDelay(etalon_read_delay_ms / portTICK_PERIOD_MS);
+				vTaskDelay(100 / portTICK_PERIOD_MS);
 				continue;
 			} else {	// other failure - stop receiving
 				systemlog_error("Socket receiving fail!");
@@ -202,10 +163,10 @@ int clientReceive(TCP_CLIENT_S* client_obj, char* dest_buffer, const size_t dest
 				break;
 			}
 		} else if(ret == 0) {
-			systemlog_warn("Socket receiving closed");
+			systemlog("Socket receiving closed");
 			break;
 		} else {	// got some read
-			loopsafe = timeout_secs * (1000 / etalon_read_delay_ms);
+			loopsafe = timeout_secs * 10;
 			recv_total += ret;
 		}
 	}
@@ -221,9 +182,8 @@ bool clientDNSResolve(TCP_CLIENT_S* client_obj, HTTP_HOST_S* server_obj) {
 		systemlog_error("DNS lookup failed, err=[%d] !", err);
 		return false;
 	}
-	// struct in_addr* addr = &((struct sockaddr_in *)client_obj->resolved_server->ai_addr)->sin_addr;
-	// systemlog("DNS lookup succeeded, IP is [%s] ...", inet_ntoa_r(*addr, HTTP_REQUEST, sizeof(HTTP_REQUEST)));
-	// systemlog("DNS lookup succeeded, IP is [%s] ...", inet_ntoa(*addr));
+	struct in_addr* addr = &((struct sockaddr_in *)client_obj->resolved_server->ai_addr)->sin_addr;
+	systemlog("DNS lookup succeeded, IP is [%s] ...", inet_ntoa(*addr));
 	// Note: inet_ntoa is non-reentrant, look at ipaddr_ntoa_r for "real" code
 	return true;
 }
@@ -255,10 +215,11 @@ void HTTP_StopSend(TCP_CLIENT_S* client_obj) {
 }
 
 //
-bool HTTP_SendTextFile(HTTP_HOST_S* server, FILE_OBJ_S* sending_file, char* response_dest, size_t response_dest_size) {
-	systemlog_warn("Connecting to [%s:%s] ...", server->domain, server->port);
+bool HTTP_SendTextFile(HTTP_HOST_S* server, FILE_STRUCT* sending_file, char* response_dest, size_t response_dest_size) {
+	systemlog_warn("Attempting to send file to [%s:%s] ...", server->domain, server->port);
 	if( response_dest != NULL ) response_dest[0] = '\0';
 	HTTP_REQUEST[0] = '\0';
+	HTTP_RESPONSE[0] = '\0';
 
 	// Create socket struct and pre-clear it
 	clientClear(&HTTP_CLIENT);
@@ -267,7 +228,6 @@ bool HTTP_SendTextFile(HTTP_HOST_S* server, FILE_OBJ_S* sending_file, char* resp
 	size_t freadlen = 0;// read length from file
 	int wlen = 0;		// written length to socket
 	int64_t clen = 0;	// total length of HTTP request content's part
-	char* filename = NULL;
 	// Variables -end-
 
 	// Get DNS
@@ -298,6 +258,16 @@ bool HTTP_SendTextFile(HTTP_HOST_S* server, FILE_OBJ_S* sending_file, char* resp
 		}
 	}
 
+	if( clientUpdate(&HTTP_CLIENT, 15) < 0 ) {
+		HTTP_StopSend(&HTTP_CLIENT);
+		return false;
+	}
+	if(FD_ISSET(HTTP_CLIENT.fd, &HTTP_CLIENT.excepset)) {
+		systemlog_error("Socket selecting error!");
+		HTTP_StopSend(&HTTP_CLIENT);
+		return false;
+	}
+
 	// Open passed file
 	sending_file->stream = sd_file_open(sending_file->path, "r");	// read mode
 	if( sending_file->stream == NULL ) {
@@ -305,7 +275,7 @@ bool HTTP_SendTextFile(HTTP_HOST_S* server, FILE_OBJ_S* sending_file, char* resp
 		HTTP_StopSend(&HTTP_CLIENT);
 		return false;
 	}
-	filename = sd_extract_filename(sending_file->path);
+	sd_extract_filename(sending_file->path, filename);
 
 	// Form a HTTP request headers - content-Length must be calculated before assembling the query into request string
 	clen =
@@ -335,42 +305,58 @@ bool HTTP_SendTextFile(HTTP_HOST_S* server, FILE_OBJ_S* sending_file, char* resp
 	wlen += snprintf(HTTP_REQUEST + wlen, sizeof(HTTP_REQUEST) - wlen, "\r\n");
 
 	// Send headers
-	if( clientSend(&HTTP_CLIENT, HTTP_REQUEST, strlen(HTTP_REQUEST), TIMEOUT_SECONDS) <= 0 ) {
-		systemlog_error("Headers send fail!");
-		sd_file_close(sending_file->stream);
-		HTTP_StopSend(&HTTP_CLIENT);
-		return false;
-	}
-
-	// Push file contents into socket stream by chunks
-	while(true) {
-		freadlen = fread(HTTP_REQUEST, 1, sizeof(HTTP_REQUEST)/2 , sending_file->stream);	// bufsize is 1400/2 = 700 bytes
-		if(freadlen < 1) {
-			if(!feof(sending_file->stream)) systemlog_error("Unexpected end of file reading!");
-			break;
-		}
-		if( clientSend(&HTTP_CLIENT, HTTP_REQUEST, freadlen, TIMEOUT_SECONDS) <= 0 ) {
-			systemlog_error("File send fail!");
+	if(FD_ISSET(HTTP_CLIENT.fd, &HTTP_CLIENT.writeset)) {
+		if( write(HTTP_CLIENT.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
+			systemlog_error("Headers send via socket failed!");
 			sd_file_close(sending_file->stream);
 			HTTP_StopSend(&HTTP_CLIENT);
 			return false;
 		}
 	}
+
+	// Push file contents into socket stream by chunks
+	while(true) {
+		freadlen = fread(HTTP_REQUEST, 1, sizeof(HTTP_REQUEST) / 8, sending_file->stream);	// bufsize is 2048/8 = 256 bytes
+		if(freadlen < 1) {
+			if(!feof(sending_file->stream)) systemlog_error("Unexpected end of file reading!");
+			break;
+		}
+		if( clientUpdate(&HTTP_CLIENT, 15) < 0 ) {
+			sd_file_close(sending_file->stream);
+			HTTP_StopSend(&HTTP_CLIENT);
+			return false;
+		}
+		if(FD_ISSET(HTTP_CLIENT.fd, &HTTP_CLIENT.writeset)) {
+			if( write(HTTP_CLIENT.fd, HTTP_REQUEST, freadlen) < 0 ) {
+				sd_file_close(sending_file->stream);
+				HTTP_StopSend(&HTTP_CLIENT);
+				return false;
+			}
+		}
+	}
 	sd_file_close(sending_file->stream);
 
-	snprintf(HTTP_REQUEST, sizeof(HTTP_REQUEST), "\r\n--%s--\r\n", HTTP_CBOUND);	// '--' is mandatory for starting and ending
-	if( clientSend(&HTTP_CLIENT, HTTP_REQUEST, strlen(HTTP_REQUEST), TIMEOUT_SECONDS) <= 0 ) {
-		systemlog_error("Content send failed!");
+	if( clientUpdate(&HTTP_CLIENT, 15) < 0 ) {
 		HTTP_StopSend(&HTTP_CLIENT);
 		return false;
 	}
+	if(FD_ISSET(HTTP_CLIENT.fd, &HTTP_CLIENT.writeset)) {
+		// systemlog("Socket sending endcontents ready");
+		snprintf(HTTP_REQUEST, sizeof(HTTP_REQUEST), "\r\n--%s--\r\n", HTTP_CBOUND);	// '--' is mandatory for starting and ending
+		if( write(HTTP_CLIENT.fd, HTTP_REQUEST, strlen(HTTP_REQUEST)) < 0 ) {
+			systemlog_error("Content send via socket failed!");
+			HTTP_StopSend(&HTTP_CLIENT);
+			return false;
+		}
+	}
 
 	// Read HTTP response
-	if(response_dest != NULL) {
-		clientReceive(&HTTP_CLIENT, response_dest, response_dest_size, TIMEOUT_SECONDS);
-		// systemlog("Response is:\n%s", response_dest);
-	}
+	clientReceive(&HTTP_CLIENT, HTTP_RESPONSE, sizeof(HTTP_RESPONSE), 120);
+	// systemlog("Response is:\n%s", HTTP_RESPONSE);
+
 	HTTP_StopSend(&HTTP_CLIENT);
+
+	if(response_dest != NULL) memcpy(response_dest, HTTP_RESPONSE, response_dest_size);
 
 	return true;
 }

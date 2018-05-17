@@ -71,7 +71,6 @@ static esp_err_t mpu_set_accel_lpf(MPU_DEVICE_S* mpu, accel_lpf lpf) {
     uint8_t accel_config2 = lpf;
     if (lpf == ACCEL_LPF_1046HZ) accel_config2 |= 0x08;
     esp_err_t ret = mpu_reg_write(mpu, REGISTERS.ACCEL_CONFIG2, accel_config2);
-	mpu->acc_scale = 16384.0;
     return ret;
 }
 
@@ -103,7 +102,7 @@ esp_err_t mpu_free(MPU_DEVICE_S* mpu) {
 }
 
 MPU_DEVICE_S* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
-    MPU_DEVICE_S* new_mpu = (MPU_DEVICE_S*) heap_caps_malloc(sizeof(MPU_DEVICE_S), MALLOC_CAP_8BIT);
+    MPU_DEVICE_S* new_mpu = (MPU_DEVICE_S*) malloc( sizeof(MPU_DEVICE_S) );
 	if(new_mpu == NULL) return NULL;
 
     senslog("Adding MPU by [%d] CS pin ...", cs_pin);
@@ -168,7 +167,6 @@ MPU_DEVICE_S* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 
     mpu_set_accel_lpf(new_mpu, ACCEL_LPF_1046HZ);
     mpu_set_sample_rate(new_mpu, 1000);
-	memset(new_mpu->tx_data, 0x00, sizeof(new_mpu->tx_data));
 
     vTaskDelay(100/portTICK_PERIOD_MS);
 
@@ -179,30 +177,34 @@ MPU_DEVICE_S* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 }
 
 
-void mpu_read_data(MPU_DEVICE_S* mpu) {
+void mpu_read_data(MPU_DEVICE_S* mpu, float* dest) {
+	const uint8_t tx_data[14] = {0x00};
+	uint8_t rx_data[14];
+
 	if(mpu == NULL) return;
 
 	// Clear read transacton field and receiving buffer
 	memset( &(mpu->transacton_read), 0, sizeof(mpu->transacton_read) );
-	memset( mpu->rx_data, 0, sizeof(mpu->rx_data) );
+	memset( rx_data, 0, sizeof(rx_data) );
 
-    mpu->transacton_read.addr  = REGISTERS.ACCEL_XOUT_H | 0x80;	// start reading 14 bytes from that register
-	mpu->transacton_read.tx_buffer = mpu->tx_data;
-	mpu->transacton_read.rx_buffer = mpu->rx_data;
+    mpu->transacton_read.addr  = REGISTERS.ACCEL_XOUT_H | 0x80;
     mpu->transacton_read.length   = 14 * 8;
     mpu->transacton_read.rxlength = 14 * 8;
+    mpu->transacton_read.tx_buffer = tx_data;
+	mpu->transacton_read.rx_buffer = rx_data;
 
     // reading:
     // 75 us not 32b aligned, non DMA capable mem
     // 69 us 32b aligned, DMA capable mem
     ESP_ERROR_CHECK( spi_device_transmit( mpu->spi_device, &(mpu->transacton_read) ) );
 
-	mpu->raw_data.acc_x = ((uint16_t)mpu->rx_data[2] << 8) | mpu->rx_data[3];	// shift bytes and do bitwise AND
-	mpu->raw_data.acc_y = ((uint16_t)mpu->rx_data[0] << 8) | mpu->rx_data[1];
-	mpu->raw_data.acc_z = ((uint16_t)mpu->rx_data[4] << 8) | mpu->rx_data[5];
+    *dest = (float) ( (rx_data[2] << 8) | rx_data[3] ) / 16384.0;
 
-	mpu->raw_data.gyro_x = -(((uint16_t)mpu->rx_data[8] << 8) | mpu->rx_data[9]);
-	mpu->raw_data.gyro_y = -(((uint16_t)mpu->rx_data[10] << 8) | mpu->rx_data[11]);
-	mpu->raw_data.gyro_z = ((uint16_t)mpu->rx_data[12] << 8) | mpu->rx_data[13];
-    // *dest = (float) ( (mpu->rx_data[2] << 8) | mpu->rx_data[3] ) / 16384.0;
+	// raw_accel.x = (rx_data[2] << 8) | rx_data[3];
+    // raw_accel.y = (rx_data[0] << 8) | rx_data[1];
+    // raw_accel.z = (rx_data[4] << 8) | rx_data[5];
+	//
+    // raw_gyro.x = -((rx_data[8] << 8) | rx_data[9]);
+    // raw_gyro.y = -((rx_data[10] << 8) | rx_data[11]);
+    // raw_gyro.z = (rx_data[12] << 8) | rx_data[13];
 }

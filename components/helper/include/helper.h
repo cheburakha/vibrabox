@@ -8,8 +8,7 @@
 	#include <stddef.h>
 	#include <string.h>
 	#include <limits.h>
-	#include "esp_heap_caps.h"	// heap memory allocation
-	#include "esp_attr.h"		// IRAM/DRAM attributes
+	#include "esp_attr.h"	// IRAM/DRAM attributes
 
     #define SYSTEM_LOGGING true
 	#define SYSTEM_TAG "[SYSTEM]  "
@@ -40,11 +39,8 @@
 	#define BIT_7 ( 1 << 7 )
 	// #define CONNECTED_BIT BIT0
 
-	#define TRUEWORD "\"YES\""
-	#define FALSEWORD "\"NO\""
-	#define RESPONSE_RECEIVED "file received"
-	#define RESPONSE_RESTART "dorestart"
-	#define RESPONSE_CLEAN "doclean"
+	#define trueword "\"YES\""
+	#define falseword "\"NO\""
 
 	// System and functions
     void deviceInfo();

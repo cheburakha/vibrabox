@@ -16,7 +16,7 @@ char strftime_buf[64];
 long long ticks_when_synced = 0;
 
 
-long long TicksSinceStart() {
+long long whatTicksSinceStart() {
 	long long start_ticks = xTaskGetTickCount();
 	return start_ticks;
 }
@@ -30,27 +30,33 @@ void applyTimezone() {
 	time(&unixtime_now);
 	localtime_r(&unixtime_now, &timeinfo);
 	unixtime_synced = unixtime_now;
-	ticks_when_synced = TicksSinceStart();
+	ticks_when_synced = whatTicksSinceStart();
 
 	strftime(strftime_buf, sizeof(strftime_buf), "%c", &timeinfo);
 	printf("The current date/time in Yekaterinburg is: %s\n", strftime_buf);
 }
 
 // Updates current time and returns in unix time format
-time_t CurrentUnixTime() {
+time_t whatCurrentUnixTimeIs() {
 	time(&unixtime_now);
 	localtime_r(&unixtime_now, &timeinfo);
 	return unixtime_now;
 }
 
 // Receive calculated current unix time + milliseconds from ticks
-long double CurrentMSTime() {
+long double whatCurrentMilliTimeIs() {
 	// Check if we did synced with SNTP
 	if(!ticks_when_synced) {
 		time(&unixtime_synced);					// gain current unix time in seconds
 		ticks_when_synced = xTaskGetTickCount();// gain system uptime in milliseconds
 	}
-	return (unixtime_synced + (TicksSinceStart() - ticks_when_synced) / 1000.0);
+
+	// HACK - doesn't work properly
+	// struct timeval tv_now;
+	// gettimeofday(&tv_now, NULL);
+	// long ms = tv_now.tv_usec * 1000;
+
+	return (unixtime_synced + (whatTicksSinceStart() - ticks_when_synced) / 1000.0);
 }
 
 // Outputs current UTC date in yyyymmdd format
@@ -74,8 +80,8 @@ void initTimeSystem(EventGroupHandle_t* system_events) {
 	while(timeinfo.tm_year < (2016 - 1900) && ++sntp_attemp < DEFAULT_SNTP_RETRY_COUNT) {
 		systemlog("Waiting for time to be set... [%d/%d]", sntp_attemp, DEFAULT_SNTP_RETRY_COUNT);
 		// Update global UNIX time, update global local time and assign to synced UNIX time
-		unixtime_synced = CurrentUnixTime();
-		ticks_when_synced = TicksSinceStart();
+		unixtime_synced = whatCurrentUnixTimeIs();
+		ticks_when_synced = whatTicksSinceStart();
 		vTaskDelay(1000 / portTICK_RATE_MS);
 	}
 	// No TZ specified for now
