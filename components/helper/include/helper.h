@@ -30,10 +30,14 @@
 	#define systemlog_info(format, ... ) 	if(SYSTEM_LOGGING) printf(ANSI_COLOR_CYAN SYSTEM_TAG format ANSI_COLOR_RESET "\n", ##__VA_ARGS__)
     #define systemlog_ramleft() 			if(SYSTEM_LOGGING) printf(ANSI_COLOR_MAGENTA SYSTEM_TAG "RAM free: %d bytes" ANSI_COLOR_RESET "\n", esp_get_free_heap_size())
 
-	#define WIFI_CONNECTED_BIT ( 1 << 1 )	// or BIT_0
-	#define SNTP_PERFORMING_BIT ( 1 << 2 )
-	#define SNTP_GAIN_BIT ( 1 << 3 )
-	#define SPACE_ENOUGH_BIT ( 1 << 4 )
+	#define WIFI_CONNECTED_BIT ( 1 << 0 )	// BIT_0
+	#define SNTP_PERFORM_BIT ( 1 << 1 )
+	#define SNTP_GAIN_BIT ( 1 << 2 )
+	#define SPACE_ENOUGH_BIT ( 1 << 3 )
+	#define BIT_4 ( 1 << 4 )
+	#define BIT_5 ( 1 << 5 )
+	#define BIT_6 ( 1 << 6 )
+	#define BIT_7 ( 1 << 7 )
 	// #define CONNECTED_BIT BIT0
 
 	#define TRUEWORD "\"YES\""

@@ -26,7 +26,7 @@
 	typedef struct {
 		bool mounted;
 		sdmmc_card_t* device;
-		FATFS* fs;
+		FATFS*  fs;
 		uint16_t cluster_size,	// cluster size in sectors
 				 sector_size;	// sector size in bytes
 		DWORD clusters_total,	// long unsigned int
