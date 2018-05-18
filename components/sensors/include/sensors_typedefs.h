@@ -96,7 +96,7 @@
 
 	typedef struct {
 		CHANNEL_HEADER_S header;
-		float values[1000];	// 1000 * 2 bytes
+		uint8_t values[2000];	// 1000 * 2 bytes
 	} CHANNEL_DATA_S;
 
 	typedef struct {

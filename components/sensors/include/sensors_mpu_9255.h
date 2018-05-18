@@ -75,6 +75,7 @@
 		spi_device_handle_t spi_device;
 		spi_transaction_t transacton_read,
 						  transacton_write;
+		uint8_t rx_data[14], tx_data[14];
 	    // Calibration purposes
 	    float accel_offsets[3];	// 3 * 4 bytes
 	    float gyro_offsets[3];	// 3 * 4 bytes
@@ -87,7 +88,6 @@
 
 	MPU_DEVICE_S* mpu_init(spi_host_device_t spi_host, int cs_pin);
 	esp_err_t mpu_uninit(MPU_DEVICE_S* mpu);
-
-	void mpu_read_data(MPU_DEVICE_S* mpu, float* dest);
+	void mpu_read_data(MPU_DEVICE_S* mpu);
 
 #endif

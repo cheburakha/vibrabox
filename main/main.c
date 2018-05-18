@@ -213,8 +213,10 @@ void ChannelsTask(void* pvParam) {
 
 		// Measure data for samples and mark timestamps
 		cdata_out.header.ts.start = CurrentMSTime();
-		for(iter = 0; iter < COUNT(cdata_out.values); iter++) {
-			mpu_read_data(MPUs[name], cdata_out.values+iter);
+		for(iter = 0; iter < COUNT(cdata_out.values)/2; iter++) {
+			mpu_read_data(MPUs[name]);
+			cdata_out.values[2*iter]   = MPUs[name]->rx_data[2];
+			cdata_out.values[2*iter+1] = MPUs[name]->rx_data[3];
 			vTaskDelay( (1000/frequency) / portTICK_PERIOD_MS);	// delay for ms amount
 		}
 		cdata_out.header.ts.end = CurrentMSTime();
@@ -233,6 +235,9 @@ static void ProcessingTask(void* pvParam) {
 	static CHANNEL_DATA_S cdata_in;
 	static WRITE_DATA_S wdata_out;
 	static bool doFFT = false;
+	static int iter = 0;
+
+	static float capacitor[1000];
 
 	while(true) {
 		xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT, false, true, portMAX_DELAY);
@@ -253,19 +258,20 @@ static void ProcessingTask(void* pvParam) {
 		}
 
 		wdata_out.header = cdata_in.header;
+		for(iter = 0; iter < COUNT(capacitor); iter++)
+			capacitor[iter] = (float) ( (cdata_in.values[2*iter] << 8) | cdata_in.values[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale;
 		if(doFFT) {
 			// TODO: Deal with diagonal from three axis - now it takes only 'x' dimension on that development stage
 			// form_diagonal(acc_buffer[iter].x, acc_buffer[iter].y, acc_buffer[iter].z);
-			calculateFFT(cdata_in.values, COUNT(cdata_in.values));
-			memcpy(wdata_out.values, cdata_in.values, sizeof(wdata_out.values));
+
+			calculateFFT(capacitor, COUNT(capacitor));
+			memcpy(wdata_out.values, capacitor, sizeof(wdata_out.values));
 			wdata_out.av = calculateMean(wdata_out.values, COUNT(wdata_out.values));
-		} else {
-			memcpy(wdata_out.values, cdata_in.values, sizeof(cdata_in.values));
-			wdata_out.av = calculateMean(wdata_out.values, COUNT(wdata_out.values));
+
+			// Send calculated data to writing task
+			if(!xQueueSend(writeQueue, &wdata_out, 1000)) systemlog_warn("Failed to put into [writequeue] for 1s!");
 		}
 
-		// Send calculated data to writing task
-		if(!xQueueSend(writeQueue, &wdata_out, 1000)) systemlog_warn("Failed to put into [writequeue] for 1s!");
 	}
 	BOX.xProcessingTask = NULL;
 	vTaskDelete(NULL);

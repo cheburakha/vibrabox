@@ -176,29 +176,26 @@ MPU_DEVICE_S* mpu_init(spi_host_device_t spi_bus, int cs_pin) {
 }
 
 
-void mpu_read_data(MPU_DEVICE_S* mpu, float* dest) {
-	const uint8_t tx_data[14] = {0x00};
-	uint8_t rx_data[14];
-
+void mpu_read_data(MPU_DEVICE_S* mpu) {
 	if(mpu == NULL) return;
 
 	// Clear read transacton field and receiving buffer
 	memset( &(mpu->transacton_read), 0, sizeof(mpu->transacton_read) );
-	memset( rx_data, 0, sizeof(rx_data) );
+	memset( mpu->tx_data, 0x00, sizeof(mpu->tx_data) );
+	memset( mpu->rx_data, 0x00, sizeof(mpu->rx_data) );
 
     mpu->transacton_read.addr  = REGISTERS.ACCEL_XOUT_H | 0x80;
     mpu->transacton_read.length   = 14 * 8;
     mpu->transacton_read.rxlength = 14 * 8;
-    mpu->transacton_read.tx_buffer = tx_data;
-	mpu->transacton_read.rx_buffer = rx_data;
+    mpu->transacton_read.tx_buffer = mpu->tx_data;
+	mpu->transacton_read.rx_buffer = mpu->rx_data;
 
     // reading:
     // 75 us not 32b aligned, non DMA capable mem
     // 69 us 32b aligned, DMA capable mem
     ESP_ERROR_CHECK( spi_device_transmit( mpu->spi_device, &(mpu->transacton_read) ) );
 
-    *dest = (float) ( (rx_data[2] << 8) | rx_data[3] ) / 16384.0;
-
+    // *dest = (float) ( (mpu->rx_data[2] << 8) | mpu->rx_data[3] ) / mpu->acc_scale;
 	// raw_accel.x = (rx_data[2] << 8) | rx_data[3];
     // raw_accel.y = (rx_data[0] << 8) | rx_data[1];
     // raw_accel.z = (rx_data[4] << 8) | rx_data[5];
