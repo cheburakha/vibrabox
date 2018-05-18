@@ -85,32 +85,10 @@ static QueueHandle_t channelQueue, writeQueue;
 static CHANNEL_INFO_S* channels_info[1];	// channel's descriptions
 
 
-void calculateFFT(float* src, size_t src_count) {
-	static float vReal[DEFAULT_WINDOW_SECS * 1024];
-	static float vImag[DEFAULT_WINDOW_SECS * 1024];
-
-	int iter = 0;
-	size_t fft_count = (size_t) (src_count * 1.024);// FFT-in count must be a power of two
-
-	// Clear arrays
-	for(iter = 0; iter < fft_count; iter++) {
-		vReal[iter] = 0;
-		vImag[iter] = 0;
-	}
-
-	memcpy(vReal, src, sizeof(float) * src_count);
-	// HACK - fill the rest with last values
-	for(iter = src_count; iter < fft_count; iter++) vReal[iter] = vReal[iter-1];
-
+void calculateFFT(float *vReal, float *vImag, const size_t fft_count) {
 	arduinoFFT_Windowing(vReal, fft_count, FFT_WIN_TYP_RECTANGLE, FFT_FORWARD);	/* Weigh data */
 	arduinoFFT_Compute(vReal, vImag, fft_count, FFT_FORWARD); 	/* Computed real values FFT */
 	arduinoFFT_ComplexToMagnitude(vReal, vImag, fft_count); 	/* Compute magnitudes */
-
-	// HACK because of zeroed end in source array
-	vReal[0] = vReal[1];
-	// Form an appropriate output - take only half of output and absolute it
-	for(iter = 0; iter < src_count/2; iter++) vReal[iter] = ABS(vReal[iter]);
-	memcpy(src, vReal, sizeof(float) * (src_count/2));
 }
 
 // Form mean value of source data array
@@ -237,7 +215,9 @@ static void ProcessingTask(void* pvParam) {
 	static bool doFFT = false;
 	static int iter = 0;
 
-	static float capacitor[1000];
+	static float vReal[DEFAULT_WINDOW_SECS * 1024];
+	static float vImag[DEFAULT_WINDOW_SECS * 1024];
+	static uint8_t capacitor[DEFAULT_WINDOW_SECS*2*1000];
 
 	while(true) {
 		xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT, false, true, portMAX_DELAY);
@@ -257,15 +237,29 @@ static void ProcessingTask(void* pvParam) {
 			default: break;
 		}
 
+
 		wdata_out.header = cdata_in.header;
-		for(iter = 0; iter < COUNT(capacitor); iter++)
-			capacitor[iter] = (float) ( (cdata_in.values[2*iter] << 8) | cdata_in.values[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale;
 		if(doFFT) {
 			// TODO: Deal with diagonal from three axis - now it takes only 'x' dimension on that development stage
 			// form_diagonal(acc_buffer[iter].x, acc_buffer[iter].y, acc_buffer[iter].z);
 
-			calculateFFT(capacitor, COUNT(capacitor));
-			memcpy(wdata_out.values, capacitor, sizeof(wdata_out.values));
+			memmove(capacitor, cdata_in.values, sizeof(cdata_in.values));
+
+			// Clear arrays
+			for(iter = 0; iter < COUNT(vReal); iter++) {
+				vReal[iter] = 0;
+				vImag[iter] = 0;
+			}
+
+			for(iter = 0; iter < COUNT(capacitor)/2; iter++)	// HACK - byteshifting from raw mpu data right into float array
+				vReal[iter] = (float) ( (capacitor[2*iter] << 8) | capacitor[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale;
+			for(iter = COUNT(capacitor)/2; iter < COUNT(vReal); iter++)		// HACK - fill the rest of FFT array with last recursive values
+				vReal[iter] = vReal[iter-1];
+			calculateFFT(vReal, vImag, COUNT(vReal));
+			vReal[0] = vReal[1];	// HACK - ignore first value because of zeroed end in source array
+			for(iter = 0; iter < COUNT(wdata_out.values); iter++)		// Form an appropriate output - take only half of output and absolute it
+				wdata_out.values[iter] = ABS(vReal[iter]);
+
 			wdata_out.av = calculateMean(wdata_out.values, COUNT(wdata_out.values));
 
 			// Send calculated data to writing task
