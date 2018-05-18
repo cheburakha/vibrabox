@@ -81,9 +81,13 @@
 	} WorkMode_t;
 
 	typedef struct {
-		uint8_t name;		// 1 byte - channel number on that box
-		uint16_t freq;		// 2 bytes - frequency of that channel
-		uint8_t window;		// 1 byte - channel window size in seconds
+		int name;
+		STAMPS_SUBSTRUCT ts;
+	} CHANNEL_HEADER_S;
+
+	typedef struct {
+		int freq;	// 2 bytes - frequency of that channel
+		int window;		// 4 byte - channel window size in seconds
 		WorkMode_t mode;
 		SensorType_t dtype;	// >= 4 bytes - device type
 		MeasureType_t mtype;// >= 4 bytes - measure type
@@ -91,16 +95,14 @@
 	} CHANNEL_INFO_S;
 
 	typedef struct {
-		CHANNEL_INFO_S* info;	// 4 bytes - meta header reference
-		STAMPS_SUBSTRUCT ts;	// ~ 20+ bytes - timestamps
-		float av;				// 4 bytes - average data value
-		union {	// variating data parts
-			ACCELERATION_S 	accel;
-			GYROSCOPE_S		gyro;
-			PRESSURE_S 		press;
-			TEMPERATURE_S 	temp;
-			COMPASS_S		comp;
-		} measures;	// bytesize is a biggest possible union member's field size
+		CHANNEL_HEADER_S header;
+		float values[1000];	// 1000 * 2 bytes
 	} CHANNEL_DATA_S;
+
+	typedef struct {
+		CHANNEL_HEADER_S header;
+		float av;				// 4 bytes - average data value
+		float values[500];		// big enough to carry 4s FFT of 1kHz sensor
+	} WRITE_DATA_S;
 
 #endif

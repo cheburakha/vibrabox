@@ -78,6 +78,7 @@
 	    // Calibration purposes
 	    float accel_offsets[3];	// 3 * 4 bytes
 	    float gyro_offsets[3];	// 3 * 4 bytes
+		float acc_scale;
 		// Status variables
 		bool ready;
 		MPU_VERSIONS version;	// mpu9250 or mpu9255

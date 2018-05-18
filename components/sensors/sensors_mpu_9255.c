@@ -67,10 +67,12 @@ static esp_err_t mpu_reg_write(MPU_DEVICE_S* mpu, uint8_t reg, uint8_t data) {
     return ret;
 }
 
+// Set MPU acceleration measurements scale
 static esp_err_t mpu_set_accel_lpf(MPU_DEVICE_S* mpu, accel_lpf lpf) {
     uint8_t accel_config2 = lpf;
     if (lpf == ACCEL_LPF_1046HZ) accel_config2 |= 0x08;
     esp_err_t ret = mpu_reg_write(mpu, REGISTERS.ACCEL_CONFIG2, accel_config2);
+	mpu->acc_scale = 16384.0;
     return ret;
 }
 
@@ -82,10 +84,7 @@ static esp_err_t mpu_set_sample_rate(MPU_DEVICE_S* mpu, uint16_t rate) {
 
 static esp_err_t mpu_calibrate(spi_device_handle_t spi_device) {
     // esp_err_t ret;
-
     // raw_data_s raw_accel, raw_gyro;
-
-
     return ESP_OK;
 }
 
