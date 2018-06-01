@@ -20,7 +20,6 @@
 #include "arduinoFFT.h"
 #include "wifi.h"
 #include "http.h"
-#include "zlib.h"
 
 #include "sensors_typedefs.h"
 #include "sensors_interfaces.h"
@@ -81,8 +80,8 @@ typedef struct {
 // Global variables
 static VIBRABOX_S BOX;						// device's global object
 static MPU_DEVICE_S* MPUs[1];				// attached physical sensors
-static QueueHandle_t channelQueue, writeQueue;
 static CHANNEL_INFO_S* channels_info[1];	// channel's descriptions
+static QueueHandle_t channelQueue, writeQueue;
 
 
 void calculateFFT(float *vReal, float *vImag, const size_t fft_count) {
@@ -104,13 +103,13 @@ static bool storageLessThanLimit() {
 	return (BOX.sd.mbytes_free <= SETTINGS_FREESPACE_OFFSET);
 }
 
-static void deleteBlankFiles() {
-	int deleted = 0;
-	if( (deleted += sd_files_delete_blanks(BOX.settings.measured_dir)) > 0 ) {
-		BOX.stats.deleted += deleted;
-		systemlog_warn("Deleted [%u] blank files", deleted);
-	}
-}
+// static void deleteBlankFiles() {
+// 	int deleted = 0;
+// 	if( (deleted += sd_files_delete_blanks(BOX.settings.measured_dir)) > 0 ) {
+// 		BOX.stats.deleted += deleted;
+// 		systemlog_warn("Deleted [%u] blank files", deleted);
+// 	}
+// }
 
 void rebootSystem() {
 	systemlog_warn("Attempting to reboot a system!");
@@ -214,6 +213,7 @@ static void ProcessingTask(void* pvParam) {
 	static WRITE_DATA_S wdata_out;
 	static bool doFFT = false;
 	static int iter = 0;
+	static size_t collected = 0;
 
 	static float vReal[DEFAULT_WINDOW_SECS * 1024];
 	static float vImag[DEFAULT_WINDOW_SECS * 1024];
@@ -243,27 +243,30 @@ static void ProcessingTask(void* pvParam) {
 			// TODO: Deal with diagonal from three axis - now it takes only 'x' dimension on that development stage
 			// form_diagonal(acc_buffer[iter].x, acc_buffer[iter].y, acc_buffer[iter].z);
 
-			memmove(capacitor, cdata_in.values, sizeof(cdata_in.values));
+			memmove(capacitor + COUNT(cdata_in.values), capacitor, sizeof(capacitor[0]) * (COUNT(capacitor) - COUNT(cdata_in.values)));
+			memcpy(capacitor, cdata_in.values, sizeof(cdata_in.values));
 
-			// Clear arrays
-			for(iter = 0; iter < COUNT(vReal); iter++) {
-				vReal[iter] = 0;
-				vImag[iter] = 0;
+			if(collected >= (DEFAULT_WINDOW_SECS-1) * COUNT(wdata_out.values) ) {
+				// Clear arrays
+				for(iter = 0; iter < COUNT(vReal); iter++) {
+					vReal[iter] = 0;
+					vImag[iter] = 0;
+				}
+				for(iter = 0; iter < COUNT(capacitor)/2; iter++)	// HACK - byteshifting from raw mpu data right into float array
+					vReal[iter] = (float) ( (capacitor[2*iter] << 8) | capacitor[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale;
+				for(iter = COUNT(capacitor)/2; iter < COUNT(vReal); iter++)		// HACK - fill the rest of FFT array with last recursive values
+					vReal[iter] = vReal[iter-1];
+				calculateFFT(vReal, vImag, COUNT(vReal));
+				vReal[0] = vReal[1];	// HACK - ignore first value because of zeroed end in source array
+				for(iter = 0; iter < COUNT(wdata_out.values); iter++)		// Form an appropriate output - take only half of output and absolute it
+					wdata_out.values[iter] = ABS(vReal[iter]);
+
+				wdata_out.av = calculateMean(wdata_out.values, COUNT(wdata_out.values));
+
+				// Send calculated data to writing task
+				if(!xQueueSend(writeQueue, &wdata_out, 1000)) systemlog_warn("Failed to put into [writequeue] for 1s!");
 			}
-
-			for(iter = 0; iter < COUNT(capacitor)/2; iter++)	// HACK - byteshifting from raw mpu data right into float array
-				vReal[iter] = (float) ( (capacitor[2*iter] << 8) | capacitor[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale;
-			for(iter = COUNT(capacitor)/2; iter < COUNT(vReal); iter++)		// HACK - fill the rest of FFT array with last recursive values
-				vReal[iter] = vReal[iter-1];
-			calculateFFT(vReal, vImag, COUNT(vReal));
-			vReal[0] = vReal[1];	// HACK - ignore first value because of zeroed end in source array
-			for(iter = 0; iter < COUNT(wdata_out.values); iter++)		// Form an appropriate output - take only half of output and absolute it
-				wdata_out.values[iter] = ABS(vReal[iter]);
-
-			wdata_out.av = calculateMean(wdata_out.values, COUNT(wdata_out.values));
-
-			// Send calculated data to writing task
-			if(!xQueueSend(writeQueue, &wdata_out, 1000)) systemlog_warn("Failed to put into [writequeue] for 1s!");
+			else collected += COUNT(wdata_out.values);
 		}
 
 	}
@@ -336,7 +339,7 @@ static void WriteTask(void* pvParam) {
 
 		// Add new data to file
 		// Common part
-		sd_file_append(writing_file.stream, "{\"ch\":\"%d\",\"ts\":%.3Lf,\"av\":%.1f,", wdata_in.header.name, wdata_in.header.ts.start, wdata_in.av);
+		sd_file_append(writing_file.stream, "{\"ch\":\"%d\",\"te\":%.3Lf,\"av\":%.1f,", wdata_in.header.name, wdata_in.header.ts.end, wdata_in.av);
 		// Data part
 		sd_file_append(writing_file.stream, "\"dt\":[%.1f", wdata_in.values[0]);
 		for(iter = 1; iter < COUNT(wdata_in.values); iter++) // pick a half of FFT output

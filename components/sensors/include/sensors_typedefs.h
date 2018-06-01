@@ -102,7 +102,7 @@
 	typedef struct {
 		CHANNEL_HEADER_S header;
 		float av;				// 4 bytes - average data value
-		float values[500];		// big enough to carry 4s FFT of 1kHz sensor
+		float values[4 * 1000 / 2];		// big enough to carry 4s FFT of 1kHz sensor
 	} WRITE_DATA_S;
 
 #endif

@@ -6,7 +6,7 @@
 	#define RUSSIAN_SNTP_HOST "ntp2.stratum2.ru"
 	#define DEFAULT_SNTP_RETRY_COUNT 60	// each is 2s
 	// SD writing settings
-	#define SETTINGS_FILESIZE_LIMIT 	120 * 1024	// in kBs
+	#define SETTINGS_FILESIZE_LIMIT 	320 * 1024	// in kBs
 	#define SETTINGS_FREESPACE_OFFSET	500			// in mBs, for 4gb full capacity is ~3839mb
 
 	#define WATCH_DELAY 10 * 1000	// ms
@@ -15,7 +15,7 @@
 	#define HTTP_RETRY_DELAY 20 * 1000
 	#define HTTP_UNSUCCESSFUL_LIMIT 100	// ~ 35min
 
-	#define DEFAULT_WINDOW_SECS 1	// must be a power of two
+	#define DEFAULT_WINDOW_SECS 4	// must be a power of two
 	#define DEFAULT_DELAY_SECS 60
 
 	typedef struct {
