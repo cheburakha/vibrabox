@@ -244,10 +244,11 @@ bool sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name) {
 }
 
 //
-void sd_get_value_by_key(char* path, const char* key, char* valueholder) {
+bool sd_get_value_by_key(char* path, const char* key, char* valueholder) {
+	bool found = false;
 	// Open file by it's passed path
 	FILE* filestream = sd_file_open(path, "r");
-	if(filestream == NULL) return;
+	if(filestream == NULL) return found; // false
 	valueholder[0] = '\0';	// clear passed string holder
 	// Read file line-by-line until the end of a file
 	char readvalue[64];
@@ -262,11 +263,13 @@ void sd_get_value_by_key(char* path, const char* key, char* valueholder) {
 			if(clrf_pos != NULL) *clrf_pos = '\0';
 			strcpy(valueholder, divider_pos+1);
 			// systemlog("Found setting: [%s] as [%s]", key, readvalue);
+			found = true;
 			break;
 		}
     }
 	// Close opened filestream
 	sd_file_close(filestream);
+	return found;
 }
 //
 int sd_directory_files_count(char* path) {

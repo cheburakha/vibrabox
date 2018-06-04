@@ -247,15 +247,15 @@ static void ProcessingTask(void* pvParam) {
 			memcpy(capacitor, cdata_in.values, sizeof(cdata_in.values));
 
 			if(collected >= (DEFAULT_WINDOW_SECS-1) * COUNT(wdata_out.values) ) {
-				// Clear arrays
+				// Clear arrays and fill from capacitor
 				for(iter = 0; iter < COUNT(vReal); iter++) {
-					vReal[iter] = 0;
 					vImag[iter] = 0;
+					vReal[iter] = (iter < COUNT(capacitor)/2) ?
+						// HACK - byteshifting from raw mpu data right into float array
+						((float) ( (capacitor[2*iter] << 8) | capacitor[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale) :
+						// HACK - fill the rest of FFT array with last recursive values
+						vReal[iter-1];
 				}
-				for(iter = 0; iter < COUNT(capacitor)/2; iter++)	// HACK - byteshifting from raw mpu data right into float array
-					vReal[iter] = (float) ( (capacitor[2*iter] << 8) | capacitor[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale;
-				for(iter = COUNT(capacitor)/2; iter < COUNT(vReal); iter++)		// HACK - fill the rest of FFT array with last recursive values
-					vReal[iter] = vReal[iter-1];
 				calculateFFT(vReal, vImag, COUNT(vReal));
 				vReal[0] = vReal[1];	// HACK - ignore first value because of zeroed end in source array
 				for(iter = 0; iter < COUNT(wdata_out.values); iter++)		// Form an appropriate output - take only half of output and absolute it
@@ -316,7 +316,7 @@ static void WriteTask(void* pvParam) {
 
 				sd_file_append(
 					writing_file.stream,
-					"\"%u\":{\"type\":\"%s\",\"description\":\"%s\",\"mode\":\"%s\",\"device\":\"%s\",\"freqs\":[0.0",
+					"\"%u\":{\"type\":\"%s\",\"description\":\"%s\",\"mode\":\"%s\",\"device\":\"%s\",\"freqs\":[0",
 					outer, measures_typelist[channels_info[outer]->mtype],
 					channels_info[outer]->descr,
 					modes_list[channels_info[outer]->mode],
@@ -331,8 +331,8 @@ static void WriteTask(void* pvParam) {
 			}
 			sd_file_append(
 				writing_file.stream,
-				"},\"br0\":\"%s\",\"br1\":\"%s\",\"sd\":\"%humb/%humb\",\"ram\":\"%dkb\"},\r\n",
-				BOX.settings.br_cpu0, BOX.settings.br_cpu1, BOX.sd.mbytes_free, BOX.sd.mbytes_total, esp_get_free_heap_size()/1024
+				"},\"br0\":\"%s\",\"sd\":\"%humb/%humb\",\"ram\":\"%dkb\"},\r\n",
+				BOX.settings.br_cpu0, BOX.sd.mbytes_free, BOX.sd.mbytes_total, esp_get_free_heap_size()/1024
 			);
 			sd_file_append(writing_file.stream, "\"data\":[\r\n");
 		}
@@ -454,7 +454,7 @@ void initNVS() {
 	// Unique ID is meaningful for network and card writing purposes
 	if ( NVSKeyValueRead("serial_number", BOX.settings.SN, sizeof(BOX.settings.SN)) != ESP_OK ) {
 		// SN string: 4-symbol prefix + 36-symbol pseudo GUID + '\0' = 41 symbols
-		snprintf(BOX.settings.SN, sizeof(BOX.settings.SN), "esp-%s", StringlibGeneratePseudoGUID());
+		snprintf(BOX.settings.SN, sizeof(BOX.settings.SN), "esp-%s", Strings_GeneratePseudoGUID());
 		NVSKeyValueWrite("serial_number", BOX.settings.SN);	// write generated serial into flash
 	}
 }
@@ -480,11 +480,15 @@ void initFS() {
 // Find config file at SD ROOT
 void obtainSettings() {
 	if( BOX.sd.mounted ) {
-		char fnbuffer[SD_MAXPATH];
+		char fnbuffer[SD_MAXPATH];	// filename
 		// If any settings file is present then parse it
 		if( (BOX.settings.config_isfound = sd_find_file_by_extension(SD_BASE_ROOT, ".cfg", fnbuffer)) == true ) {
 			// Common
+			char buffer[32];
 			sd_get_value_by_key(fnbuffer, "description", BOX.settings.description);
+			if( sd_get_value_by_key(fnbuffer, "sd_offset", buffer) ) {
+				BOX.settings.sd_offset = Strings_ToInt(buffer);
+			}
 			// Wi-Fi settings
 			sd_get_value_by_key(fnbuffer, "ssid", BOX.wifi.ssid);
 			sd_get_value_by_key(fnbuffer, "pass", BOX.wifi.pass);
@@ -579,7 +583,7 @@ void initNetwork() {
 void initApp() {
 	// Create queues with almost always free place for buffering (while CPU is being overheaded for specific task)
 	channelQueue = xQueueCreate(2, sizeof(CHANNEL_DATA_S));
-	writeQueue   = xQueueCreate(3, sizeof(WRITE_DATA_S));
+	writeQueue   = xQueueCreate(4, sizeof(WRITE_DATA_S));
 
 	// Counters
 	BOX.stats.created = 0;

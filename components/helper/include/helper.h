@@ -49,7 +49,8 @@
 
 	void printCompilerTypesInfo();
 
-    char* StringlibGeneratePseudoGUID();
-    int StringlibPackArrayIntoField();
+    char* Strings_GeneratePseudoGUID();
+    int Strings_PackArrayIntoField();
+	int Strings_ToInt(char* src);
 
 #endif

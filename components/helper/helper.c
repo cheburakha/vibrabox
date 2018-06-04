@@ -59,7 +59,7 @@ void deviceGetResetReason(const int CPU_CORE, char* dst_string) {
 
 
 // Pseudo-Globally Unique Identifier generation
-char* StringlibGeneratePseudoGUID() {
+char* Strings_GeneratePseudoGUID() {
 	// Taken from:
 	// https://stackoverflow.com/questions/7399069/how-to-generate-a-guid-in-c
 
@@ -89,7 +89,7 @@ char* StringlibGeneratePseudoGUID() {
 }
 
 // Forms a json item string from array's items
-int StringlibPackArrayIntoField(char* outstring, int buflen, float* array, int arrcount) {
+int Strings_PackArrayIntoField(char* outstring, int buflen, float* array, int arrcount) {
 	// value is bytes written
 	int written = snprintf(outstring, buflen, "[");
 	for(int iter = 0; iter <= arrcount - 1; iter++) {
@@ -102,6 +102,19 @@ int StringlibPackArrayIntoField(char* outstring, int buflen, float* array, int a
 	}
 	written += snprintf(outstring + written, buflen - written, "%.2f]", array[arrcount]);
     return written;
+}
+
+int Strings_ToInt(char* src) {
+	int result = 0, puiss = 1;
+	while (('-' == (*src)) || ((*src) == '+')) {
+		if (*src == '-') puiss = puiss * -1;
+		src++;
+	}
+	while ((*src >= '0') && (*src <= '9')) {
+		result = (result * 10) + ((*src) - '0');
+		src++;
+	}
+	return 0;
 }
 
 void printCompilerTypesInfo() {

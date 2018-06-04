@@ -6,10 +6,10 @@
 	#define RUSSIAN_SNTP_HOST "ntp2.stratum2.ru"
 	#define DEFAULT_SNTP_RETRY_COUNT 60	// each is 2s
 	// SD writing settings
-	#define SETTINGS_FILESIZE_LIMIT 	320 * 1024	// in kBs
-	#define SETTINGS_FREESPACE_OFFSET	500			// in mBs, for 4gb full capacity is ~3839mb
+	#define SETTINGS_FILESIZE_LIMIT 	400 * 1024	// in kBs
+	#define SETTINGS_FREESPACE_OFFSET	1000		// in mBs, for 4gb full capacity is ~3839mb
 
-	#define WATCH_DELAY 10 * 1000	// ms
+	#define WATCH_DELAY 30 * 1000	// ms
 
 	#define HTTP_NEXT_DELAY	 2 * 1000
 	#define HTTP_RETRY_DELAY 20 * 1000
@@ -30,6 +30,7 @@
     	char SN[41];			// unique serial number string
 		bool config_isfound;
 		char description[64];	// description (place of device location etc)
+		uint16_t sd_offset;
 		char br_cpu0[32];		// bootreason on first CPU core
 		char br_cpu1[32];		// on second CPU core
 		char device_dir[64];

@@ -56,7 +56,7 @@
 	char* sd_extract_filename(char* fullpath);
 	void sd_copy_filename(char* fullpath, char* dst_name);
 	bool sd_find_file_by_extension(char* dirpath, char* extension, char* dst_name);
-	void sd_get_value_by_key(char* path, const char* key, char* valueholder);
+	bool sd_get_value_by_key(char* path, const char* key, char* valueholder);
 
 	bool sd_file_exist(char* path);
 	int64_t sd_file_size(char* path);
