@@ -6,10 +6,11 @@
 	#define RUSSIAN_SNTP_HOST "ntp2.stratum2.ru"
 	#define DEFAULT_SNTP_RETRY_COUNT 60	// each is 2s
 	// SD writing settings
-	#define SETTINGS_FILESIZE_LIMIT 	400 * 1024	// in kBs
+	#define SETTINGS_FILESIZE_LIMIT 	2 * 1024 * 1024	// bytes
 	#define SETTINGS_FREESPACE_OFFSET	1000		// in mBs, for 4gb full capacity is ~3839mb
 
-	#define WATCH_DELAY 30 * 1000	// ms
+	#define WATCH_TWDT_TO 	2 * 60		// seconds
+	#define WATCH_DELAY 	30 * 1000	// ms
 
 	#define HTTP_NEXT_DELAY	 2 * 1000
 	#define HTTP_RETRY_DELAY 20 * 1000

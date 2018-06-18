@@ -9,7 +9,7 @@
 	time_t CurrentUnixTime();
 	long double CurrentMSTime();
 
-	char* getDateByMask(/* char* mask */);
+	char* getDateByMask(const char* mask);
 	void initTimeSystem(EventGroupHandle_t* system_events);
 
 #endif

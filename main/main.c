@@ -7,6 +7,8 @@
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
 #include "freertos/timers.h"
+#include "esp_int_wdt.h"
+#include "esp_task_wdt.h"
 #include "esp_wifi.h"
 
 // Application components
@@ -29,7 +31,7 @@
 #define YASHASAYS "LUCSHE BI DELALI NA RASPBERRY"
 
 // C99 key-value style assignment
-const char* sensors_typelist[] = {
+const char *sensors_typelist[] = {
 	[mpu6050_sensor] = "mpu6050",
 	[mpu9250_sensor] = "mpu9250",
 	[mpu9255_sensor] = "mpu9255",
@@ -38,7 +40,7 @@ const char* sensors_typelist[] = {
 	[bmp280_sensor] = "bmp280",
 };
 
-const char* measures_typelist[] = {
+const char *measures_typelist[] = {
 	[acc_measure] = "acc",
 	[acc_fft_measure] = "accfft",
 	[temp_measure] = "temp",
@@ -47,7 +49,7 @@ const char* measures_typelist[] = {
 	[light_measure] = "light",
 };
 
-const char* modes_list[] = {
+const char *modes_list[] = {
 	[mode_nonstop] = "nonstop",
 	[mode_minuteman] = "minuteman",
 	[mode_stopped] = "stopped",
@@ -63,7 +65,7 @@ typedef struct {
 	EventGroupHandle_t system_events;	// wifi connection, sntp gaining, freespace enough etc
 
 	// Scheduler and queue management
-	TaskHandle_t xWatchTask,		// observer task
+	TaskHandle_t xMainTask,		// observer task
 				 xChannelsTask,		// channels task
 				 xProcessingTask,	// calculations
 				 xWriteTask,		// writing into storage
@@ -79,19 +81,19 @@ typedef struct {
 
 // Global variables
 static VIBRABOX_S BOX;						// device's global object
-static MPU_DEVICE_S* MPUs[1];				// attached physical sensors
-static CHANNEL_INFO_S* channels_info[1];	// channel's descriptions
+static MPU_DEVICE_S *MPUs[1];				// attached physical sensors
+static CHANNEL_INFO_S *channels_info[1];	// channel's descriptions
 static QueueHandle_t channelQueue, writeQueue;
 
 
 void calculateFFT(float *vReal, float *vImag, const size_t fft_count) {
-	arduinoFFT_Windowing(vReal, fft_count, FFT_WIN_TYP_RECTANGLE, FFT_FORWARD);	/* Weigh data */
-	arduinoFFT_Compute(vReal, vImag, fft_count, FFT_FORWARD); 	/* Computed real values FFT */
-	arduinoFFT_ComplexToMagnitude(vReal, vImag, fft_count); 	/* Compute magnitudes */
+	arduinoFFT_Windowing(vReal, fft_count, FFT_WIN_TYP_RECTANGLE, FFT_FORWARD);	// Weigh data
+	arduinoFFT_Compute(vReal, vImag, fft_count, FFT_FORWARD); 	// Computed real values FFT
+	arduinoFFT_ComplexToMagnitude(vReal, vImag, fft_count); 	// Compute magnitudes
 }
 
 // Form mean value of source data array
-static float calculateMean(float* data, const size_t count) {
+static float calculateMean(float *data, const size_t count) {
 	float mean = data[0];
 	for(int iter = 1; iter < count; iter++)
 		mean = ((mean + data[iter]) / 2.0);
@@ -111,6 +113,17 @@ static bool storageLessThanLimit() {
 // 	}
 // }
 
+/*
+ * Macro to check the outputs of TWDT functions and trigger an abort if an
+ * incorrect code is returned.
+ */
+#define CHECK_ERROR_CODE(returned, expected) ({	\
+	if(returned != expected){					\
+		systemlog_error("TWDT ERROR");			\
+		abort();								\
+	}											\
+})
+
 void rebootSystem() {
 	systemlog_warn("Attempting to reboot a system!");
 	for(int iter = 10; iter > 0; iter--) {
@@ -121,14 +134,20 @@ void rebootSystem() {
 	deviceRestart();
 }
 
-void TaskFinish(TaskHandle_t* xHandle) {
+void TaskFinish(TaskHandle_t *xHandle) {
 	*xHandle = NULL;
 	vTaskDelete(NULL);	// task closes itself
 }
 
-static void WatchTask(void* pvParam) {
-	// VIBRABOX_S* box = (VIBRABOX_S*) pvParam;
+static void MainTask(void *pvParam) {
+	// VIBRABOX_S *box = (VIBRABOX_S *) pvParam;
+
+	CHECK_ERROR_CODE(esp_task_wdt_add(NULL), ESP_OK);	// subscribe this task to TWDT
+	CHECK_ERROR_CODE(esp_task_wdt_status(NULL), ESP_OK);// then check if it is subscribed
+
 	while(true) {
+		CHECK_ERROR_CODE(esp_task_wdt_reset(), ESP_OK);	// reset the task watchdog
+
 		// Check if remaining space is not less than offset
 		// deleteBlankFiles();	// VERY SLOW because of stat
 		if( storageLessThanLimit() ) {
@@ -156,17 +175,14 @@ static void WatchTask(void* pvParam) {
 
 		vTaskDelay(WATCH_DELAY / portTICK_PERIOD_MS);
 	}
-	TaskFinish( &BOX.xWatchTask );
+	TaskFinish( &BOX.xMainTask );
 }
 
 // Task that should grab measuring data from sensors
-void ChannelsTask(void* pvParam) {
+void ChannelsTask(void *pvParam) {
 	// Inner variables
-	// CHANNEL_S* channel = (CHANNEL_S*) pvParam;	// get channel's object from passed argument
-
 	static CHANNEL_DATA_S cdata_out;
 	static int name = 0, iter = 0;
-
 	int frequency = channels_info[name]->freq;	// meaningful for delays between measures
 	cdata_out.header.name = name;
 
@@ -175,10 +191,17 @@ void ChannelsTask(void* pvParam) {
 			break;
 		default: break;
 	}
+
+	// Wait for SNTP to obtain time - otherwise timestamps would be taken from two last centuries
+	xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT, false, true, portMAX_DELAY);
+
+	// Subscribe this task to TWDT, then check if it is subscribed
+	CHECK_ERROR_CODE(esp_task_wdt_add(NULL), ESP_OK);
+	CHECK_ERROR_CODE(esp_task_wdt_status(NULL), ESP_OK);
+
 	// Run task all the time
 	while(channels_info[name] != NULL) {
-		// Wait for SNTP to obtain time - otherwise timestamps would be taken from two last centuries
-		xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT, false, true, portMAX_DELAY);
+		CHECK_ERROR_CODE(esp_task_wdt_reset(), ESP_OK);	// reset the task watchdog
 
 		// Detect channel mode
 		if(channels_info[name]->mode == mode_stopped) {
@@ -207,7 +230,7 @@ void ChannelsTask(void* pvParam) {
 }
 
 // Task that should compute FFT data from emasurements and send them via network
-static void ProcessingTask(void* pvParam) {
+static void ProcessingTask(void *pvParam) {
 	// Inner variables
 	static CHANNEL_DATA_S cdata_in;
 	static WRITE_DATA_S wdata_out;
@@ -219,10 +242,16 @@ static void ProcessingTask(void* pvParam) {
 	static float vImag[DEFAULT_WINDOW_SECS * 1024];
 	static uint8_t capacitor[DEFAULT_WINDOW_SECS*2*1000];
 
-	while(true) {
-		xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT, false, true, portMAX_DELAY);
+	xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT, false, true, portMAX_DELAY);
 
-        // Task awaits measures struct data from queue pipe for 5000ms
+	// Subscribe this task to TWDT, then check if it is subscribed
+	CHECK_ERROR_CODE(esp_task_wdt_add(NULL), ESP_OK);
+	CHECK_ERROR_CODE(esp_task_wdt_status(NULL), ESP_OK);
+
+	while(true) {
+		CHECK_ERROR_CODE(esp_task_wdt_reset(), ESP_OK);	// reset the task watchdog
+
+		// Task awaits measures struct data from queue pipe for 5000ms
 		if( !xQueueReceive(channelQueue, &cdata_in, 10000) ) {
 			systemlog_warn("No data in [channelqueue] for 10s!");
 			continue;
@@ -237,7 +266,6 @@ static void ProcessingTask(void* pvParam) {
 			default: break;
 		}
 
-
 		wdata_out.header = cdata_in.header;
 		if(doFFT) {
 			// TODO: Deal with diagonal from three axis - now it takes only 'x' dimension on that development stage
@@ -248,17 +276,18 @@ static void ProcessingTask(void* pvParam) {
 
 			if(collected >= (DEFAULT_WINDOW_SECS-1) * COUNT(wdata_out.values) ) {
 				// Clear arrays and fill from capacitor
-				for(iter = 0; iter < COUNT(vReal); iter++) {
+				for(iter = 0; iter < COUNT(capacitor)/2; iter++) {
 					vImag[iter] = 0;
-					vReal[iter] = (iter < COUNT(capacitor)/2) ?
-						// HACK - byteshifting from raw mpu data right into float array
-						((float) ( (capacitor[2*iter] << 8) | capacitor[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale) :
-						// HACK - fill the rest of FFT array with last recursive values
-						vReal[iter-1];
+					vReal[iter] = ((float) ( (capacitor[2*iter] << 8) | capacitor[2*iter+1] ) / MPUs[cdata_in.header.name]->acc_scale);
+					// HACK - byteshift raw mpu data right into a float
+				}
+				for(iter = COUNT(capacitor)/2; iter < COUNT(vReal); iter++) {
+					vImag[iter] = 0;
+					vReal[iter] = vReal[iter-1];						// HACK - fill the rest of FFT array with last values recursively
 				}
 				calculateFFT(vReal, vImag, COUNT(vReal));
-				vReal[0] = vReal[1];	// HACK - ignore first value because of zeroed end in source array
-				for(iter = 0; iter < COUNT(wdata_out.values); iter++)		// Form an appropriate output - take only half of output and absolute it
+				vReal[0] = vReal[1];									// HACK - ignore first value because of zeroed end in source array
+				for(iter = 0; iter < COUNT(wdata_out.values); iter++)	// HACK - form an appropriate output - take only half of output and absolute it
 					wdata_out.values[iter] = ABS(vReal[iter]);
 
 				wdata_out.av = calculateMean(wdata_out.values, COUNT(wdata_out.values));
@@ -276,7 +305,7 @@ static void ProcessingTask(void* pvParam) {
 
 
 //
-static void WriteTask(void* pvParam) {
+static void WriteTask(void *pvParam) {
 	// Inner variables
 	static WRITE_DATA_S wdata_in;
 	static FILE_OBJ_S writing_file;// ~ 1024 bytes
@@ -285,9 +314,14 @@ static void WriteTask(void* pvParam) {
 	static int window = 0, frequency = 0;
 	static int iter = 0, outer = 0;
 
+	// Subscribe this task to TWDT, then check if it is subscribed
+	CHECK_ERROR_CODE(esp_task_wdt_add(NULL), ESP_OK);
+	CHECK_ERROR_CODE(esp_task_wdt_status(NULL), ESP_OK);
 
 	// Check SD card presence exlicitly
 	while(BOX.sd.mounted) {
+		CHECK_ERROR_CODE(esp_task_wdt_reset(), ESP_OK);	// reset the task watchdog
+
 		// Perform only if enough memory amount remains and time has synced
 		xEventGroupWaitBits(BOX.system_events, SNTP_GAIN_BIT | SPACE_ENOUGH_BIT, false, true, portMAX_DELAY);
 
@@ -372,42 +406,49 @@ static void WriteTask(void* pvParam) {
 	vTaskDelete(NULL);
 }
 
-static void NetworkTask(void* pvParam) {
-	static FILE_OBJ_S sending_file;// ~ 1024 bytes
-	static char bufpath[SD_MAXPATH],	// 1020 bytes
-				response[512];	// 2048 bytes
-	static char* fn = NULL;
+// Move sent file to other directory and update metrics
+static bool moveFileToSent(FILE_OBJ_S *file, char *filename) {
+	static char bufpath[SD_MAXPATH];	// 1020 bytes
+	static bool renamed = false;
+
+	systemlog_success("Sent [%s]", filename);
+	BOX.stats.sent++;
+
+	snprintf(bufpath, sizeof(bufpath), "%s/%s", BOX.settings.sent_dir, filename);
+	renamed = sd_file_rename(file->path, bufpath);
+	file->path[0] = '\0';
+
+	return renamed;
+}
+
+static void NetworkTask(void *pvParam) {
+	static FILE_OBJ_S sending_file = (FILE_OBJ_S) {0};	// ~ 1024 bytes
+	static char response[512];	// 2048 bytes
+	static char *fn = NULL;		// filename
 
 	while(true) {
 		// Attemp to send only if network connection is present
 		xEventGroupWaitBits(BOX.system_events, WIFI_CONNECTED_BIT, false, true, portMAX_DELAY);
 
-		// Search for first occurence file by ".json" extension (finished file)
-		if( sd_find_file_by_extension(BOX.settings.measured_dir, ".json", sending_file.path) ) {
+		// Check if we already found some file but failed to send it
+		if( sending_file.path[0] == '\0' )	// if not then find the first finished file
+			sd_find_file_by_extension(BOX.settings.measured_dir, ".json", sending_file.path);
+		// Attemp to send file - new one or already found
+		if( sending_file.path[0] != '\0' ) {
 			fn = sd_extract_filename(sending_file.path);
 			systemlog("Sending [%s] ...", fn);
 
 			// Send that file to backend and rename it's extension if sending is successful
 			if( HTTP_SendTextFile(&BOX.dest_server, &sending_file, response, sizeof(response) ) ) {
 				BOX.stats.unsuccessful = 0;
-				// File received
-				if( strstr(response, RESPONSE_RECEIVED) != NULL ) {
-					systemlog_success("Sent [%s]", fn);
-					BOX.stats.sent++;
-					snprintf(bufpath, sizeof(bufpath), "%s/%s", BOX.settings.sent_dir, fn);
-					sd_file_rename(sending_file.path, bufpath);
-					vTaskDelay(HTTP_NEXT_DELAY / portTICK_PERIOD_MS);	// left some cpu window
-				}
-				// Order to restart
-				else if( strstr(response, RESPONSE_RESTART) != NULL ) {
-					systemlog_warn("Sent [%s], server asked to restart!", fn);
-					BOX.stats.sent++;
-					snprintf(bufpath, sizeof(bufpath), "%s/%s", BOX.settings.sent_dir, fn);
-					sd_file_rename(sending_file.path, bufpath);
+				if( strstr(response, RESPONSE_RECEIVED) != NULL ) {			// file received
+					moveFileToSent(&sending_file, fn);						// move file to sent dir
+					vTaskDelay(HTTP_NEXT_DELAY / portTICK_PERIOD_MS);		// left some cpu window
+				} else if( strstr(response, RESPONSE_RESTART) != NULL ) {	// order to restart
+					moveFileToSent(&sending_file, fn);
+					systemlog_warn("Server asked to restart!");
 					rebootSystem();
-				}
-				// Default
-				else {
+				} else {	// default, no confirmation
 					systemlog_warn("Unexpected response:\n%s", response);
 					vTaskDelay(HTTP_RETRY_DELAY / portTICK_PERIOD_MS);
 				}
@@ -427,7 +468,7 @@ static void NetworkTask(void* pvParam) {
 
 
 // Wi-Fi stack connection events handler
-static esp_err_t wifi_event_handler(void* ctx, system_event_t *event) {
+static esp_err_t wifi_event_handler(void *ctx, system_event_t *event) {
 	switch(event->event_id) {
 		case SYSTEM_EVENT_STA_START:
 			esp_wifi_connect();
@@ -439,8 +480,8 @@ static esp_err_t wifi_event_handler(void* ctx, system_event_t *event) {
 			break;
 		case SYSTEM_EVENT_STA_DISCONNECTED:
 			systemlog_warn("Wi-Fi unconnected!");
-			esp_wifi_connect();	/* This is a workaround as ESP32 WiFi libs don't currently auto-reassociate. */
-	        xEventGroupClearBits(BOX.system_events, WIFI_CONNECTED_BIT);
+			esp_wifi_connect();	// Workaround as ESP32 WiFi libs don't currently auto-reassociate
+			xEventGroupClearBits(BOX.system_events, WIFI_CONNECTED_BIT);
 			break;
 		default:
 			break;
@@ -555,7 +596,7 @@ void initSystem() {
 	initFS();
 	// Set device serial number, WiFi credentials etc
 	obtainSettings();
-    // Obtain connected sensors and preinit them if they are present
+	// Obtain connected sensors and preinit them if they are present
 	startSensors();
 	// Print info about box
 	tellMeAboutYourself();
@@ -590,11 +631,23 @@ void initApp() {
 	BOX.stats.deleted = 0;
 	BOX.stats.sent = 0;
 
+	// Initialize or reinitialize TWDT
+	systemlog("Initialize Interrupt and Task Watchdogs");
+	esp_int_wdt_init();
+	CHECK_ERROR_CODE(esp_task_wdt_init(WATCH_TWDT_TO, true), ESP_OK);
+	// Subscribe Idle Tasks to TWDT if they were not subscribed at startup
+	#ifndef CONFIG_TASK_WDT_CHECK_IDLE_TASK_CPU0
+		esp_task_wdt_add(xTaskGetIdleTaskHandleForCPU(0));
+	#endif
+	#ifndef CONFIG_TASK_WDT_CHECK_IDLE_TASK_CPU1
+		esp_task_wdt_add(xTaskGetIdleTaskHandleForCPU(1));
+	#endif
+
 	// Init FreeRTOS task variables in backward order
 	size_t kiloWORD = 1024 * 1;	// portSTACK_TYPE is uint8_t (1 byte) by default in freertos/portmacro.h
 
 	// Task that are always enabled, 0 - spawn on first core, 1 - second
-	if(pdPASS != xTaskCreatePinnedToCore(&WatchTask, "WatchTask", 5 * kiloWORD, NULL, 2, BOX.xWatchTask, 0)) systemlog_error("Cannot start Watch !");
+	if(pdPASS != xTaskCreatePinnedToCore(&MainTask, "MainTask", 5 * kiloWORD, NULL, 2, BOX.xMainTask, 0)) systemlog_error("Cannot start Watch !");
 	if(pdPASS != xTaskCreatePinnedToCore(&ChannelsTask, "ChannelsTask", 4 * kiloWORD, (void *) NULL, 8, BOX.xChannelsTask, 1)) systemlog_error("Cannot start Channel !");
 	if(pdPASS != xTaskCreatePinnedToCore(&ProcessingTask, "ProcessingTask", 8 * kiloWORD, NULL, 6, BOX.xProcessingTask, 1)) systemlog_error("Cannot start Proccessing !");
 	if(pdPASS != xTaskCreatePinnedToCore(&WriteTask, "WriteTask", 12 * kiloWORD, NULL, 6, BOX.xWriteTask, 1)) systemlog_error("Cannot start Write !");
@@ -610,6 +663,6 @@ void app_main() {
 	initSystem();
 	// Start network stack
 	initNetwork();
-    // Append tasks to system scheduler
+	// Append tasks to system scheduler
 	initApp();
 }

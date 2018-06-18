@@ -11,7 +11,11 @@
 #include <errno.h>
 #include <dirent.h>
 #include <regex.h>
+
+#include "driver/sdmmc_host.h"
 #include "driver/sdspi_host.h"
+#include "sdmmc_cmd.h"
+
 #include "freertos/task.h"
 #include "helper.h"
 
@@ -43,7 +47,7 @@ bool sd_init(SD_S* card) {
 	esp_vfs_fat_sdmmc_mount_config_t mount_config = {
 		.format_if_mount_failed = false,
 		.max_files = 5,
-		.allocation_unit_size = 8 * 1024
+		// .allocation_unit_size = 8 * 1024
 	};
 
 	// Use settings defined above to initialize SD card and mount FAT filesystem.
@@ -53,7 +57,7 @@ bool sd_init(SD_S* card) {
 	esp_err_t ret = esp_vfs_fat_sdmmc_mount(SD_BASE_ROOT, &host, &slot_config, &mount_config, &card->device);
 	if(ret != ESP_OK) {
 		if(ret == ESP_FAIL) {
-			systemlog_error("Failed to mount fs! To format, set format_if_mount_failed = true");
+			systemlog_error("Failed to mount FS! To format, set format_if_mount_failed = true");
 		} else {
 			systemlog_error("Failed to init card [%d]! Make sure SD lines have pull-up resistors", ret);
 		}

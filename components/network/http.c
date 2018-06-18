@@ -74,7 +74,7 @@ bool clientSocketCreate(TCP_CLIENT_S* client_obj) {
 	int ret = socket(client_obj->resolved_server->ai_family, client_obj->resolved_server->ai_socktype, 0);
 	if(ret < 0) {
 		systemlog_error("Failed to allocate socket!");
-		perror("Error is: ");
+		perror("Error is");
 	} else client_obj->fd = ret;
 
 	// Set SO_LINGER opt for the new client socket
@@ -97,7 +97,7 @@ bool clientSocketClose(TCP_CLIENT_S* client_obj) {
 	if(client_obj->fd) {
 		if( close(client_obj->fd) != 0 ) {
 			systemlog_error("Socket closing fail!");
-			perror("Error is: ");
+			perror("Error is");
 		} else closed = true;
 	}
 	return closed;
@@ -120,7 +120,7 @@ int clientSend(TCP_CLIENT_S* client_obj, char* src_buffer, const size_t src_leng
 		ret = select(client_obj->fd + 1, NULL, &client_obj->writeset, NULL, &client_obj->timeout);
 		if(ret < 0) {
 			systemlog_error("Socket selecting fail!");
-			perror("Error is: ");
+			perror("Error is");
 			return ret; // -1 while select errors
 		} else if(ret == 0) {
 			systemlog_error("Socket writing timeout!");
@@ -141,7 +141,7 @@ int clientSend(TCP_CLIENT_S* client_obj, char* src_buffer, const size_t src_leng
 				continue;
 			} else {	// other failure - stop sending
 				systemlog_error("Write failed!");
-				perror("Error is: ");
+				perror("Error is");
 				break;
 			}
 		} else if(ret == 0) {
@@ -176,7 +176,7 @@ int clientReceive(TCP_CLIENT_S* client_obj, char* dest_buffer, const size_t dest
 		ret = select(client_obj->fd + 1, &client_obj->readset, NULL, NULL, &client_obj->timeout);
 		if(ret < 0) {
 			systemlog_error("Socket selecting fail!");
-			perror("Error is: ");
+			perror("Error is");
 			return ret; // -1 while select errors
 		} else if(ret == 0) {
 			systemlog_error("Socket receiving timeout!");
@@ -198,7 +198,7 @@ int clientReceive(TCP_CLIENT_S* client_obj, char* dest_buffer, const size_t dest
 				continue;
 			} else {	// other failure - stop receiving
 				systemlog_error("Socket receiving fail!");
-				perror("Error is: ");
+				perror("Error is");
 				break;
 			}
 		} else if(ret == 0) {

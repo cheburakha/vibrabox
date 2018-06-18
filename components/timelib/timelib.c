@@ -53,9 +53,9 @@ long double CurrentMSTime() {
 }
 
 // Outputs current UTC date in yyyymmdd format
-char* getDateByMask(/* char* mask */) {
+char* getDateByMask(const char* mask) {
 	static char output_string[16];
-	snprintf(output_string, sizeof(output_string), "%02d/%02d/%ld", (int) (timeinfo.tm_mday), (int) (timeinfo.tm_mon+1), (long) (timeinfo.tm_year + 1900));
+	snprintf(output_string, sizeof(output_string), mask, (int) (timeinfo.tm_mday), (int) (timeinfo.tm_mon+1), (long) (timeinfo.tm_year + 1900));
 	return output_string;
 }
 
@@ -76,15 +76,15 @@ void initTimeSystem(EventGroupHandle_t* system_events) {
 	int sntp_attemp = 0;
 	while(timeinfo.tm_year < (2016 - 1900) && ++sntp_attemp < DEFAULT_SNTP_RETRY_COUNT) {
 		systemlog("Waiting for time to be set... [%d/%d]", sntp_attemp, DEFAULT_SNTP_RETRY_COUNT);
-		xEventGroupWaitBits(*system_events, WIFI_CONNECTED_BIT, false, true, portMAX_DELAY);
 		// Update global UNIX time, update global local time and assign to synced UNIX time
 		unixtime_synced = CurrentUnixTime();
 		ticks_when_synced = TicksSinceStart();
 		vTaskDelay(2000 / portTICK_RATE_MS);
+		xEventGroupWaitBits(*system_events, WIFI_CONNECTED_BIT, false, true, portMAX_DELAY);
 	}
 	// No TZ specified for now
 	// applyTimezone();
-	systemlog_success("Time gained, today is: [%s]", getDateByMask());
+	systemlog_success("Time gained, today is: [%s]", getDateByMask("%02d/%02d/%ld"));
 	xEventGroupSetBits(*system_events, SNTP_GAIN_BIT);
 	xEventGroupClearBits(*system_events, SNTP_PERFORMING_BIT);
 }

@@ -4,8 +4,8 @@ Project based on ESP-IDF SDK that should handle vibration sensor measurements an
 
 ### Essentials ###
 
-* ESP-IDF SDK; C language; FreeRTOS system stack and tasks;
-* Version 0.5b
+* ESP-IDF SDK release 3.0; C language; FreeRTOS system stack and tasks;
+* Version 0.75b
 
 ### Used sources ###
 * https://github.com/samrjohnston/ESP32Projects
