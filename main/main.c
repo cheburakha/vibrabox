@@ -550,7 +550,7 @@ void obtainSettings() {
 // ! USE HSPI ONLY WHEN SD IS NOT BEING USED: MOSI/GPIO_NUM_17, MISO/GPIO_NUM_5, SCLK/GPIO_NUM_16 !
 void startSensors() {
 	// Start VSPI bus - MOSI is 21, MISO is 22, SCLK is 18
-	spi_bus_init(VSPI_HOST, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_18);
+	// spi_bus_init(VSPI_HOST, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_18);
 
 	// Init first sensor, CS pin is 19
 	if( (MPUs[0] = mpu_init(VSPI_HOST, GPIO_NUM_19)) != NULL ) {
